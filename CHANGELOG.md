@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/jackielii/skhd.zig/compare/v0.2.4...HEAD)
 
+### Fixed
+- **fn chords on a seized keyboard.** With any `.remap` rule active, fn+arrows arrived as plain arrows and fn+delete as backspace, so Page Up/Down, Home, End and forward delete were lost system-wide. macOS only translates fn chords for keyboards it recognises as Apple's, and the grabber's virtual keyboard used generic IDs. It now identifies itself as an Apple Aluminum USB Keyboard, as Karabiner-Elements does, and macOS does the translation. macOS treats it as a new keyboard, so per-keyboard settings such as Modifier Keys may need setting again. A `.device` alias for a real keyboard with the same IDs is matched by transport too, so it never picks up the virtual keyboard.
+
+### Added
+- **`.keyboard_type` directive.** Sets the physical layout the virtual keyboard reports: `ansi` (default), `iso` or `jis`. ISO and JIS users need it, since macOS now takes the layout from the virtual keyboard's identity.
+
 ## [0.2.4](https://github.com/jackielii/skhd.zig/compare/v0.2.3...v0.2.4) - 2026-11-12
 
 ### Fixed

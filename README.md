@@ -805,6 +805,15 @@ on a machine that doesn't need them.
   appropriate Consumer / Apple-Vendor media events (volume,
   brightness, mission control, …) so the F-row stays "media keys"
   under seize.
+- **fn key and keyboard layout**: the grabber's virtual keyboard
+  identifies itself as an Apple keyboard, so macOS keeps translating
+  fn chords on a seized keyboard (fn+arrows → Page Up/Down/Home/End,
+  fn+delete → forward delete, globe shortcuts). macOS takes the
+  physical layout from that identity; it defaults to ANSI, so on an ISO
+  or JIS keyboard add `.keyboard_type iso` / `.keyboard_type jis` to
+  your skhdrc (see [SYNTAX.md](SYNTAX.md#virtual-keyboard-type-keyboard_type)).
+  macOS sees a new keyboard the first time, so per-keyboard settings
+  such as Modifier Keys may need setting again for it.
 
 ### Keyboard unresponsive? The recovery ladder
 

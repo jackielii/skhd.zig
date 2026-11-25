@@ -246,6 +246,9 @@ const Subscription = struct {
     /// the agent. Drives whether bare F-row should translate to media
     /// (false, OS default) or stay literal (true).
     fkeys_as_standard: bool,
+    /// Layout the virtual keyboard reports while this subscription is
+    /// the active one (`.keyboard_type`).
+    keyboard_type: protocol.KeyboardType,
     cf_fd: c.CFFileDescriptorRef,
     cf_source: c.CFRunLoopSourceRef,
 };
@@ -271,6 +274,9 @@ const Daemon = struct {
     /// Lazy: connected on the first apply_rules so a daemon with no
     /// rules pending doesn't spend 3s probing vhidd at startup.
     vhidd: ?*Vhidd.Client = null,
+    /// Layout the live virtual keyboard was initialized with. Only
+    /// meaningful while `vhidd` is non-null.
+    vhidd_keyboard_type: protocol.KeyboardType = .ansi,
     /// Lazy: created on first apply_rules, recreated each rebuild.
     seize: ?*HidSeize = null,
     /// Slot array owned by the Daemon, sized to the current rule list.
@@ -604,6 +610,7 @@ const Daemon = struct {
             .rules = applied.rules,
             .remaps = applied.remaps,
             .fkeys_as_standard = applied.fkeys_as_standard,
+            .keyboard_type = applied.keyboard_type,
             .cf_fd = undefined,
             .cf_source = undefined,
         };
@@ -764,18 +771,34 @@ const Daemon = struct {
         // HidSeize.init below runs again.
         self.teardownSeize();
 
-        // Lazy vhidd init on first apply (or after a recovery nulled it).
+        // The layout is fixed when the virtual keyboard is created (macOS
+        // reads it off the product ID), so a different `.keyboard_type`
+        // needs a new device. Dropping the client makes vhidd destroy the
+        // old one; the lazy init below then creates its replacement.
+        if (self.vhidd) |v| {
+            if (self.vhidd_keyboard_type != sub.keyboard_type) {
+                log.info("keyboard_type {s} → {s} — recreating virtual keyboard", .{ @tagName(self.vhidd_keyboard_type), @tagName(sub.keyboard_type) });
+                self.stopVhiddWatch(); // before closing the fd it watches
+                v.close();
+                self.allocator.destroy(v);
+                self.vhidd = null;
+            }
+        }
+
+        // Lazy vhidd init on first apply (or after a recovery or a
+        // keyboard_type change nulled it).
         if (self.vhidd == null) {
             log.info("connecting to vhidd_server", .{});
             const v = try self.allocator.create(Vhidd.Client);
             errdefer self.allocator.destroy(v);
             v.* = try Vhidd.Client.connect(self.allocator, self.io);
             errdefer v.close();
-            log.info("initializing virtual keyboard", .{});
-            try v.initializeKeyboard(.{});
+            log.info("initializing virtual keyboard ({s})", .{@tagName(sub.keyboard_type)});
+            try v.initializeKeyboard(.forType(sub.keyboard_type));
             try v.waitForBoolTrue(.virtual_hid_keyboard_ready, 5000);
             log.info("virtual keyboard ready", .{});
             self.vhidd = v;
+            self.vhidd_keyboard_type = sub.keyboard_type;
             self.seize_ctx.vhidd = v;
             // Handshake done — hand the socket to the heartbeat
             // watchdog (no synchronous recv beyond this point).

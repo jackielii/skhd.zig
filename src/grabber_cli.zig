@@ -1203,7 +1203,7 @@ pub fn grabberTestRule(allocator: std.mem.Allocator, io: std.Io, socket_path: []
     defer client.close();
 
     try client.hello();
-    try client.applyRules(&sample_rules, &.{}, false);
+    try client.applyRules(&sample_rules, &.{}, false, .ansi);
     try client.bye();
 
     std.debug.print(

@@ -34,6 +34,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const protocol = @import("grabber_protocol");
 const posix = std.posix;
 
 const log = std.log.scoped(.vhidd);
@@ -169,11 +170,19 @@ pub const Modifier = packed struct(u8) {
 /// with the dext's generic 0x16c0/0x27db IDs every seized keyboard
 /// loses those chords, because the fn we forward on the top-case page
 /// is ignored for a non-Apple device.
+///
+/// The product ID also fixes the physical layout macOS assumes, so it
+/// comes from the user's `.keyboard_type` (see `protocol.KeyboardType`);
+/// the default is ANSI.
 pub const KeyboardParameters = struct {
-    vendor_id: u64 = 0x05ac,
-    product_id: u64 = 0x024f,
+    vendor_id: u64 = protocol.virtual_keyboard_vendor,
+    product_id: u64 = protocol.KeyboardType.ansi.productId(),
     /// HID Usage Page 0x07 country code; 0 = "not supported".
     country_code: u64 = 0,
+
+    pub fn forType(keyboard_type: protocol.KeyboardType) KeyboardParameters {
+        return .{ .product_id = keyboard_type.productId() };
+    }
 };
 
 const root_dir = "/Library/Application Support/org.pqrs/tmp/rootonly";
@@ -563,4 +572,15 @@ test "parseFrame: empty, header-only, and unknown types are .other" {
     try std.testing.expectEqual(Frame.other, parseFrame(&.{}));
     try std.testing.expectEqual(Frame.other, parseFrame(&.{1})); // user_data, no response byte
     try std.testing.expectEqual(Frame.other, parseFrame(&.{ 9, 1, 2 })); // unknown envelope type
+}
+
+test "KeyboardParameters: Apple vendor, product follows the keyboard type" {
+    const default: KeyboardParameters = .{};
+    try std.testing.expectEqual(@as(u64, 0x05AC), default.vendor_id);
+    try std.testing.expectEqual(@as(u64, 0x024F), default.product_id);
+
+    try std.testing.expectEqual(@as(u64, 0x024F), KeyboardParameters.forType(.ansi).product_id);
+    try std.testing.expectEqual(@as(u64, 0x0250), KeyboardParameters.forType(.iso).product_id);
+    try std.testing.expectEqual(@as(u64, 0x0251), KeyboardParameters.forType(.jis).product_id);
+    try std.testing.expectEqual(@as(u64, 0x05AC), KeyboardParameters.forType(.jis).vendor_id);
 }

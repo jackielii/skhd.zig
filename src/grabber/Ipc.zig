@@ -28,6 +28,9 @@ pub const AppliedRules = struct {
     /// translation policy without doing a privileged prefs read itself.
     /// false = bare F-row → media keys (the OS default).
     fkeys_as_standard: bool = false,
+    /// Layout the virtual keyboard should report, from `.keyboard_type`
+    /// in the agent's config.
+    keyboard_type: protocol.KeyboardType = .ansi,
 
     pub fn free(self: AppliedRules, allocator: std.mem.Allocator) void {
         for (self.rules) |r| {
@@ -64,6 +67,11 @@ const Inbound = struct {
     /// See AppliedRules.fkeys_as_standard. Optional so older agents
     /// (without the field) still parse — they get the OS default.
     fkeys_as_standard: ?bool = null,
+    /// See AppliedRules.keyboard_type, by name ("ansi" / "iso" / "jis").
+    /// A string rather than the enum so an absent field (older agent) or
+    /// an unknown name (newer agent) degrades to ANSI instead of failing
+    /// the whole message.
+    keyboard_type: ?[]const u8 = null,
 };
 
 pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream) !ServeResult {
@@ -163,8 +171,9 @@ fn handleApplyRules(
     const remaps = msg.remaps orelse &[_]protocol.Remap{};
 
     const fkeys_as_standard = msg.fkeys_as_standard orelse false;
+    const keyboard_type = parseKeyboardType(msg.keyboard_type);
 
-    log.info("apply_rules uid={d} rules={d} remaps={d} fkeys_as_standard={}", .{ uid, rules.len, remaps.len, fkeys_as_standard });
+    log.info("apply_rules uid={d} rules={d} remaps={d} fkeys_as_standard={} keyboard_type={s}", .{ uid, rules.len, remaps.len, fkeys_as_standard, @tagName(keyboard_type) });
     for (rules, 0..) |r, i| {
         log.info(
             "  rule[{d}]: src=0x{X:0>2} tap=0x{X:0>2} hold=0x{X:0>2} timeout={d}ms perm={} hokp={} retro={}",
@@ -209,6 +218,18 @@ fn handleApplyRules(
         .rules = owned_rules,
         .remaps = owned_remaps,
         .fkeys_as_standard = fkeys_as_standard,
+        .keyboard_type = keyboard_type,
+    };
+}
+
+/// Resolve the wire `keyboard_type`. Absent (older agent) or unknown
+/// (newer agent) falls back to ANSI, the layout every earlier grabber
+/// reported.
+fn parseKeyboardType(name: ?[]const u8) protocol.KeyboardType {
+    const s = name orelse return .ansi;
+    return protocol.KeyboardType.fromString(s) orelse {
+        log.warn("unknown keyboard_type '{s}' — using ansi", .{s});
+        return .ansi;
     };
 }
 
@@ -225,4 +246,26 @@ fn sendError(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, code: 
         .message = message,
     });
     try sw.interface.flush();
+}
+
+test "parseKeyboardType: absent and unknown fall back to ansi" {
+    try std.testing.expectEqual(protocol.KeyboardType.ansi, parseKeyboardType(null));
+    try std.testing.expectEqual(protocol.KeyboardType.iso, parseKeyboardType("iso"));
+    try std.testing.expectEqual(protocol.KeyboardType.jis, parseKeyboardType("jis"));
+    try std.testing.expectEqual(protocol.KeyboardType.ansi, parseKeyboardType("dvorak"));
+}
+
+test "Inbound: apply_rules parses with and without keyboard_type" {
+    const with = try std.json.parseFromSlice(Inbound, std.testing.allocator,
+        \\{"type":"apply_rules","rules":[],"keyboard_type":"iso"}
+    , .{ .ignore_unknown_fields = true });
+    defer with.deinit();
+    try std.testing.expectEqual(protocol.KeyboardType.iso, parseKeyboardType(with.value.keyboard_type));
+
+    // An agent from before the field existed.
+    const without = try std.json.parseFromSlice(Inbound, std.testing.allocator,
+        \\{"type":"apply_rules","rules":[]}
+    , .{ .ignore_unknown_fields = true });
+    defer without.deinit();
+    try std.testing.expectEqual(protocol.KeyboardType.ansi, parseKeyboardType(without.value.keyboard_type));
 }

@@ -237,7 +237,7 @@ test "Pending: unrelated keyboards don't trigger a pass" {
     var p: Pending = .{};
     const applied_devs = [_]Hidutil.VendorProduct{receiver};
     // Karabiner's VirtualHIDKeyboard re-enumerates on every vhidd reconnect.
-    try testing.expect(!p.add(onlyApplied(&applied_devs), matched(&.{.{ .vendor = 0x16C0, .product = 0x27DB, .built_in = false }})));
+    try testing.expect(!p.add(onlyApplied(&applied_devs), matched(&.{.{ .vendor = 0x05AC, .product = 0x024F, .built_in = false }})));
     try testing.expect(!p.wants(receiver));
 }
 

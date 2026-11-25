@@ -160,9 +160,18 @@ pub const Modifier = packed struct(u8) {
 
 /// vhidd `virtual_hid_keyboard_parameters`. Byte-level layout matches
 /// `__attribute__((packed))` in C++ (3 × u64 LE = 24 bytes).
+///
+/// The defaults identify the virtual keyboard as an Apple Aluminum USB
+/// Keyboard (A1243, ANSI) — the same IDs Karabiner-Elements has used
+/// since 15.1.0. macOS only applies its fn-key translation (fn+arrows →
+/// page up/down/home/end, fn+delete → forward delete, fn+return →
+/// keypad enter, globe shortcuts) to keyboards it recognises as Apple's;
+/// with the dext's generic 0x16c0/0x27db IDs every seized keyboard
+/// loses those chords, because the fn we forward on the top-case page
+/// is ignored for a non-Apple device.
 pub const KeyboardParameters = struct {
-    vendor_id: u64 = 0x16c0,
-    product_id: u64 = 0x27db,
+    vendor_id: u64 = 0x05ac,
+    product_id: u64 = 0x024f,
     /// HID Usage Page 0x07 country code; 0 = "not supported".
     country_code: u64 = 0,
 };

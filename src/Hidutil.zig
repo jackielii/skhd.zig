@@ -301,7 +301,7 @@ test "targets: explicit VID/PID matches only that keyboard" {
     try std.testing.expect(targets(receiver, .{ .vendor = 0x046D, .product = 0xC548, .built_in = false }));
     try std.testing.expect(!targets(receiver, .{ .vendor = 0x046D, .product = 0xC52B, .built_in = false }));
     // Karabiner's VirtualHIDKeyboard re-enumerates on every vhidd reconnect.
-    try std.testing.expect(!targets(receiver, .{ .vendor = 0x16C0, .product = 0x27DB, .built_in = false }));
+    try std.testing.expect(!targets(receiver, .{ .vendor = 0x05AC, .product = 0x024F, .built_in = false }));
 }
 
 test "targets: zero VID/PID means the built-in keyboard, as in buildMatching" {

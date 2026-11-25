@@ -612,7 +612,7 @@ test "matchIndex: a device resolves to the match it was seized under" {
     try testing.expectEqual(@as(?u8, 0), matchIndex(&matches, 0, 0));
     try testing.expectEqual(@as(?u8, 1), matchIndex(&matches, 0x046D, 0xC548));
     try testing.expectEqual(@as(?u8, 2), matchIndex(&matches, 0x046D, 0xC52B));
-    try testing.expectEqual(@as(?u8, null), matchIndex(&matches, 0x16C0, 0x27DB));
+    try testing.expectEqual(@as(?u8, null), matchIndex(&matches, 0x05AC, 0x024F));
 }
 
 test "sameDevice: a rule only hears its own device, unknowns hear everything" {

@@ -19,6 +19,7 @@ const builtin = @import("builtin");
 
 const c = @import("c.zig");
 const Vhidd = @import("Vhidd.zig");
+const protocol = @import("grabber_protocol");
 
 const log = std.log.scoped(.hid_seize);
 
@@ -33,6 +34,12 @@ pub const Match = struct {
 /// "FIFO" on most Apple Silicon Macs and "SPI" on some — match both.
 const builtin_transports = [_][:0]const u8{ "FIFO", "SPI" };
 
+/// Transport pinned onto an alias whose VID/PID the virtual keyboard
+/// also carries (see `protocol.isVirtualKeyboardId`). The VHIDD has no
+/// Transport property, so this keeps a real A1243 seizable without ever
+/// seizing our own output device.
+const virtual_twin_transports = [_][:0]const u8{protocol.virtual_keyboard_real_transport};
+
 /// CoreFoundation-free description of an alias's device-matching, split
 /// out so the (vendor,product) → match-keys decision is unit-testable
 /// without a live IOHIDManager. `setMatches` turns this into the actual
@@ -40,12 +47,12 @@ const builtin_transports = [_][:0]const u8{ "FIFO", "SPI" };
 ///
 /// A `null` vendor/product is omitted from the dict. When `transports`
 /// is non-empty, `setMatches` emits one dict per transport (the manager
-/// OR-matches them) instead of a VID/PID dict.
+/// OR-matches them), each also carrying any non-null vendor/product.
 const Predicate = struct {
     vendor: ?u32,
     product: ?u32,
     /// Transport strings to match (e.g. {"FIFO","SPI"}). Empty for an
-    /// explicit external device, which matches on VID/PID instead.
+    /// explicit external device, which matches on VID/PID alone.
     transports: []const [:0]const u8,
 };
 
@@ -59,12 +66,18 @@ const Predicate = struct {
 ///
 /// A real (vendor,product) alias targets that exact external device, so
 /// it matches on VID/PID and sets no transport constraint.
+///
+/// The exception is an alias for a real Apple Aluminum USB Keyboard,
+/// whose VID/PID the virtual keyboard shares: VID/PID alone would also
+/// seize the virtual keyboard and loop its output back into us, so that
+/// alias is additionally pinned to the real device's transport.
 fn matchPredicate(m: Match) Predicate {
     const is_fifo_builtin = m.vendor == 0 and m.product == 0;
+    if (is_fifo_builtin) return .{ .vendor = null, .product = null, .transports = &builtin_transports };
     return .{
-        .vendor = if (is_fifo_builtin) null else m.vendor,
-        .product = if (is_fifo_builtin) null else m.product,
-        .transports = if (is_fifo_builtin) &builtin_transports else &.{},
+        .vendor = m.vendor,
+        .product = m.product,
+        .transports = if (protocol.isVirtualKeyboardId(m.vendor, m.product)) &virtual_twin_transports else &.{},
     };
 }
 
@@ -193,7 +206,8 @@ fn setMatchStrKey(dict: c.CFMutableDictionaryRef, key_cstr: [*:0]const u8, value
 /// Create one keyboard-usage matching dict, add whichever of
 /// vendor/product/transport are supplied, and append it to `dicts`. A
 /// FIFO/SPI built-in alias contributes one dict per transport (no
-/// VID/PID); an external alias contributes a single VID/PID dict.
+/// VID/PID); an external alias contributes a single VID/PID dict, which
+/// also carries a transport when its IDs are the virtual keyboard's.
 fn appendMatchDict(
     dicts: c.CFMutableArrayRef,
     vendor: ?u32,
@@ -202,7 +216,7 @@ fn appendMatchDict(
 ) !void {
     const dict = c.CFDictionaryCreateMutable(
         c.kCFAllocatorDefault,
-        4,
+        0,
         &c.kCFTypeDictionaryKeyCallBacks,
         &c.kCFTypeDictionaryValueCallBacks,
     );
@@ -267,7 +281,7 @@ fn buildMatchDicts(matches: []const Match) !c.CFArrayRef {
         const pred = matchPredicate(m);
         if (pred.transports.len > 0) {
             for (pred.transports) |t| {
-                try appendMatchDict(dicts, null, null, t);
+                try appendMatchDict(dicts, pred.vendor, pred.product, t);
             }
         } else {
             try appendMatchDict(dicts, pred.vendor, pred.product, null);
@@ -624,6 +638,22 @@ test "sameDevice: a rule only hears its own device, unknowns hear everything" {
     // deliver-to-all behaviour rather than dropping input.
     try testing.expect(sameDevice(1, null));
     try testing.expect(sameDevice(null, 2));
+}
+
+test "matchPredicate: an alias sharing the virtual keyboard's IDs is pinned to USB" {
+    // A real Apple Aluminum USB Keyboard has the same VID/PID as the
+    // virtual keyboard in each of its three layouts. VID/PID alone would
+    // seize the VHIDD too; the transport pin excludes it (the VHIDD
+    // exposes no Transport property).
+    for ([_]u32{ 0x024F, 0x0250, 0x0251 }) |product| {
+        const p = matchPredicate(.{ .vendor = 0x05AC, .product = product });
+        try testing.expectEqual(@as(?u32, 0x05AC), p.vendor);
+        try testing.expectEqual(@as(?u32, product), p.product);
+        try testing.expectEqualSlices([:0]const u8, &virtual_twin_transports, p.transports);
+    }
+    // Other Apple keyboards keep the plain VID/PID match.
+    const magic = matchPredicate(.{ .vendor = 0x05AC, .product = 0x0321 });
+    try testing.expectEqual(@as(usize, 0), magic.transports.len);
 }
 
 test "matchPredicate: external device matches VID/PID, no transport constraint" {

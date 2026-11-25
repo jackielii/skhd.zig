@@ -14,6 +14,8 @@
 
 const std = @import("std");
 
+const grabber_protocol = @import("grabber_protocol");
+
 const log = std.log.scoped(.device_check);
 
 const CFAllocatorRef = ?*anyopaque;
@@ -67,6 +69,7 @@ extern fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) ?*any
 const kIOHIDVendorIDKey: [*:0]const u8 = "VendorID";
 const kIOHIDProductIDKey: [*:0]const u8 = "ProductID";
 const kIOHIDProductKey: [*:0]const u8 = "Product";
+const kIOHIDTransportKey: [*:0]const u8 = "Transport";
 /// IOKit usage match keys. We use the `Primary*` variants here for
 /// consistency with `HidSeize.setMatches` and `Hidutil.buildMatching`,
 /// so all three matching paths see the same set of devices for a given
@@ -93,7 +96,7 @@ pub fn isPresent(vendor: u32, product: u32) bool {
     if (dicts == null) return false;
     defer CFRelease(dicts);
 
-    const dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (dict == null) return false;
     defer CFRelease(dict);
 
@@ -120,6 +123,20 @@ pub fn isPresent(vendor: u32, product: u32) bool {
 
         CFDictionarySetValue(dict, v_key, v_num);
         CFDictionarySetValue(dict, p_key, p_num);
+
+        // The grabber's virtual keyboard carries a real Apple Aluminum
+        // USB Keyboard's VID/PID and stays connected. Pin the real
+        // device's transport (the virtual one has none) so an alias for
+        // that keyboard isn't reported present by the virtual one alone.
+        if (grabber_protocol.isVirtualKeyboardId(vendor, product)) {
+            const t_key = CFStringCreateWithCString(kCFAllocatorDefault, kIOHIDTransportKey, kCFStringEncodingUTF8);
+            if (t_key == null) return false;
+            defer CFRelease(t_key);
+            const t_val = CFStringCreateWithCString(kCFAllocatorDefault, grabber_protocol.virtual_keyboard_real_transport, kCFStringEncodingUTF8);
+            if (t_val == null) return false;
+            defer CFRelease(t_val);
+            CFDictionarySetValue(dict, t_key, t_val);
+        }
     }
 
     // Match Primary* (not Device*) for consistency with HidSeize.setMatches

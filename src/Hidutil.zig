@@ -20,6 +20,7 @@
 const std = @import("std");
 const Mappings = @import("Mappings.zig");
 const HidKeyMap = @import("HidKeyMap.zig");
+const grabber_protocol = @import("grabber_protocol");
 const log = std.log.scoped(.hidutil);
 
 const Hidutil = @This();
@@ -253,6 +254,13 @@ fn buildMatching(buf: []u8, vendor: u32, product: u32) ![]u8 {
     if ((vendor == 0) != (product == 0)) {
         log.warn("device alias with partial-zero VID/PID (vendor=0x{x}, product=0x{x}) will match unintended keyboards — use both zero for FIFO built-in, or both non-zero for an external device", .{ vendor, product });
     }
+    // The grabber's virtual keyboard carries a real Apple Aluminum USB
+    // Keyboard's VID/PID. Pin the real device's transport (the virtual
+    // one has none) so a remap aimed at that keyboard isn't also applied
+    // to the grabber's output — which would remap seized keys twice.
+    if (grabber_protocol.isVirtualKeyboardId(vendor, product)) {
+        return std.fmt.bufPrint(buf, "{{\"VendorID\":{d},\"ProductID\":{d},\"Transport\":\"{s}\"}}", .{ vendor, product, grabber_protocol.virtual_keyboard_real_transport });
+    }
     return std.fmt.bufPrint(buf, "{{\"VendorID\":{d},\"ProductID\":{d}}}", .{ vendor, product });
 }
 
@@ -280,6 +288,12 @@ test "buildMatching: non-zero VID/PID uses VendorID/ProductID predicate" {
     var buf: [128]u8 = undefined;
     const out = try buildMatching(&buf, 0x05AC, 0x0342);
     try std.testing.expectEqualStrings("{\"VendorID\":1452,\"ProductID\":834}", out);
+}
+
+test "buildMatching: virtual keyboard's IDs are pinned to the real device's transport" {
+    var buf: [128]u8 = undefined;
+    const out = try buildMatching(&buf, 0x05AC, 0x0250);
+    try std.testing.expectEqualStrings("{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"USB\"}", out);
 }
 
 test "buildMatching: zero VID/PID uses Built-In predicate" {

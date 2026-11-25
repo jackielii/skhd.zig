@@ -34,11 +34,11 @@ pub const Match = struct {
 /// "FIFO" on most Apple Silicon Macs and "SPI" on some — match both.
 const builtin_transports = [_][:0]const u8{ "FIFO", "SPI" };
 
-/// Transport pinned onto an alias whose VID/PID the virtual keyboard
+/// Transports required of an alias whose VID/PID the virtual keyboard
 /// also carries (see `protocol.isVirtualKeyboardId`). The VHIDD has no
-/// Transport property, so this keeps a real A1243 seizable without ever
-/// seizing our own output device.
-const virtual_twin_transports = [_][:0]const u8{protocol.virtual_keyboard_real_transport};
+/// Transport property, so this keeps the real keyboard seizable without
+/// ever seizing our own output device.
+const virtual_twin_transports = protocol.virtual_keyboard_real_transports;
 
 /// CoreFoundation-free description of an alias's device-matching, split
 /// out so the (vendor,product) → match-keys decision is unit-testable
@@ -70,7 +70,7 @@ const Predicate = struct {
 /// The exception is an alias for a real Apple Aluminum USB Keyboard,
 /// whose VID/PID the virtual keyboard shares: VID/PID alone would also
 /// seize the virtual keyboard and loop its output back into us, so that
-/// alias is additionally pinned to the real device's transport.
+/// alias additionally requires a real transport.
 fn matchPredicate(m: Match) Predicate {
     const is_fifo_builtin = m.vendor == 0 and m.product == 0;
     if (is_fifo_builtin) return .{ .vendor = null, .product = null, .transports = &builtin_transports };
@@ -640,11 +640,12 @@ test "sameDevice: a rule only hears its own device, unknowns hear everything" {
     try testing.expect(sameDevice(null, 2));
 }
 
-test "matchPredicate: an alias sharing the virtual keyboard's IDs is pinned to USB" {
+test "matchPredicate: an alias sharing the virtual keyboard's IDs requires a real transport" {
     // A real Apple Aluminum USB Keyboard has the same VID/PID as the
     // virtual keyboard in each of its three layouts. VID/PID alone would
-    // seize the VHIDD too; the transport pin excludes it (the VHIDD
-    // exposes no Transport property).
+    // seize the VHIDD too; requiring a transport excludes it (the VHIDD
+    // exposes no Transport property) while keeping USB and Bluetooth
+    // keyboards that carry these IDs.
     for ([_]u32{ 0x024F, 0x0250, 0x0251 }) |product| {
         const p = matchPredicate(.{ .vendor = 0x05AC, .product = product });
         try testing.expectEqual(@as(?u32, 0x05AC), p.vendor);

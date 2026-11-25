@@ -50,16 +50,25 @@ pub const KeyboardType = enum {
     }
 };
 
-/// Transport of the real A1243. The virtual keyboard exposes no
-/// Transport property at all, so requiring this one is what tells a
-/// physical A1243 apart from the virtual keyboard wearing its IDs.
-pub const virtual_keyboard_real_transport = "USB";
+/// Transports a physical keyboard carrying the virtual keyboard's IDs
+/// can report: the A1243 itself is USB, and third-party boards that
+/// borrow its IDs for Mac compatibility (Keychron and others) also
+/// connect over Bluetooth, which macOS reports under any of three
+/// spellings. The virtual keyboard exposes no Transport property at
+/// all, so requiring one of these is what tells the real device apart
+/// from the virtual keyboard wearing its IDs.
+pub const virtual_keyboard_real_transports = [_][:0]const u8{
+    "USB",
+    "Bluetooth",
+    "BluetoothLowEnergy",
+    "Bluetooth Low Energy",
+};
 
 /// True when (vendor, product) is an identity the virtual keyboard can
 /// take. A matcher built from these IDs alone would also match the
 /// virtual keyboard — seizing it feeds the grabber its own output — so
-/// every such matcher must additionally pin
-/// `virtual_keyboard_real_transport`.
+/// every such matcher must additionally require a real transport
+/// (`virtual_keyboard_real_transports`).
 pub fn isVirtualKeyboardId(vendor: u32, product: u32) bool {
     if (vendor != virtual_keyboard_vendor) return false;
     for (std.enums.values(KeyboardType)) |t| {

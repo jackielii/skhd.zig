@@ -228,17 +228,21 @@ fn applyForDevice(allocator: std.mem.Allocator, io: std.Io, vendor: u32, product
     }
     try w.writeAll("]}");
 
-    var matching_buf: [128]u8 = undefined;
+    var matching_buf: [matching_buf_len]u8 = undefined;
     const matching = try buildMatching(&matching_buf, vendor, product);
 
     try runHidutilSet(allocator, io, matching, json_buf.written());
 }
 
 fn clearForDevice(allocator: std.mem.Allocator, io: std.Io, vendor: u32, product: u32) !void {
-    var matching_buf: [128]u8 = undefined;
+    var matching_buf: [matching_buf_len]u8 = undefined;
     const matching = try buildMatching(&matching_buf, vendor, product);
     try runHidutilSet(allocator, io, matching, "{\"UserKeyMapping\":[]}");
 }
+
+/// Room for the longest `buildMatching` output: one dictionary per
+/// real transport for an alias sharing the virtual keyboard's IDs.
+const matching_buf_len = 512;
 
 /// FIFO-transport built-in keyboards have no VendorID/ProductID in IOKit;
 /// hidutil treats `{"VendorID":0,"ProductID":0}` as a wildcard and applies
@@ -255,11 +259,17 @@ fn buildMatching(buf: []u8, vendor: u32, product: u32) ![]u8 {
         log.warn("device alias with partial-zero VID/PID (vendor=0x{x}, product=0x{x}) will match unintended keyboards — use both zero for FIFO built-in, or both non-zero for an external device", .{ vendor, product });
     }
     // The grabber's virtual keyboard carries a real Apple Aluminum USB
-    // Keyboard's VID/PID. Pin the real device's transport (the virtual
-    // one has none) so a remap aimed at that keyboard isn't also applied
-    // to the grabber's output — which would remap seized keys twice.
+    // Keyboard's VID/PID. Require a real transport (the virtual one has
+    // none) so a remap aimed at that keyboard isn't also applied to the
+    // grabber's output — which would remap seized keys twice. hidutil
+    // OR-matches an array of dictionaries, one per transport.
     if (grabber_protocol.isVirtualKeyboardId(vendor, product)) {
-        return std.fmt.bufPrint(buf, "{{\"VendorID\":{d},\"ProductID\":{d},\"Transport\":\"{s}\"}}", .{ vendor, product, grabber_protocol.virtual_keyboard_real_transport });
+        var w = std.Io.Writer.fixed(buf);
+        for (grabber_protocol.virtual_keyboard_real_transports, 0..) |transport, i| {
+            try w.print("{s}{{\"VendorID\":{d},\"ProductID\":{d},\"Transport\":\"{s}\"}}", .{ if (i == 0) "[" else ",", vendor, product, transport });
+        }
+        try w.writeAll("]");
+        return w.buffered();
     }
     return std.fmt.bufPrint(buf, "{{\"VendorID\":{d},\"ProductID\":{d}}}", .{ vendor, product });
 }
@@ -290,10 +300,16 @@ test "buildMatching: non-zero VID/PID uses VendorID/ProductID predicate" {
     try std.testing.expectEqualStrings("{\"VendorID\":1452,\"ProductID\":834}", out);
 }
 
-test "buildMatching: virtual keyboard's IDs are pinned to the real device's transport" {
-    var buf: [128]u8 = undefined;
+test "buildMatching: virtual keyboard's IDs require a real transport" {
+    var buf: [matching_buf_len]u8 = undefined;
     const out = try buildMatching(&buf, 0x05AC, 0x0250);
-    try std.testing.expectEqualStrings("{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"USB\"}", out);
+    try std.testing.expectEqualStrings(
+        "[{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"USB\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"Bluetooth\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"BluetoothLowEnergy\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"Bluetooth Low Energy\"}]",
+        out,
+    );
 }
 
 test "buildMatching: zero VID/PID uses Built-In predicate" {

@@ -123,20 +123,6 @@ pub fn isPresent(vendor: u32, product: u32) bool {
 
         CFDictionarySetValue(dict, v_key, v_num);
         CFDictionarySetValue(dict, p_key, p_num);
-
-        // The grabber's virtual keyboard carries a real Apple Aluminum
-        // USB Keyboard's VID/PID and stays connected. Pin the real
-        // device's transport (the virtual one has none) so an alias for
-        // that keyboard isn't reported present by the virtual one alone.
-        if (grabber_protocol.isVirtualKeyboardId(vendor, product)) {
-            const t_key = CFStringCreateWithCString(kCFAllocatorDefault, kIOHIDTransportKey, kCFStringEncodingUTF8);
-            if (t_key == null) return false;
-            defer CFRelease(t_key);
-            const t_val = CFStringCreateWithCString(kCFAllocatorDefault, grabber_protocol.virtual_keyboard_real_transport, kCFStringEncodingUTF8);
-            if (t_val == null) return false;
-            defer CFRelease(t_val);
-            CFDictionarySetValue(dict, t_key, t_val);
-        }
     }
 
     // Match Primary* (not Device*) for consistency with HidSeize.setMatches
@@ -169,7 +155,13 @@ pub fn isPresent(vendor: u32, product: u32) bool {
     const count = CFSetGetCount(matched);
     log.debug("vendor=0x{X:0>4} product=0x{X:0>4} → {d} match(es)", .{ vendor, product, count });
 
-    if (vendor != 0 or product != 0) return count > 0;
+    // The grabber's virtual keyboard carries a real Apple Aluminum USB
+    // Keyboard's VID/PID and stays connected, so for those IDs a match
+    // alone proves nothing: require a device with a Transport property,
+    // which the virtual keyboard doesn't have.
+    const is_virtual_twin = grabber_protocol.isVirtualKeyboardId(vendor, product);
+    const is_fifo_builtin = vendor == 0 and product == 0;
+    if (!is_fifo_builtin and !is_virtual_twin) return count > 0;
 
     // For 0/0: broad match includes the VHIDD. Confirm at least one
     // matched device lacks a VendorID property (FIFO built-in keyboard).
@@ -179,13 +171,16 @@ pub fn isPresent(vendor: u32, product: u32) bool {
     defer std.heap.c_allocator.free(buf);
     CFSetGetValues(matched, buf.ptr);
 
-    const vid_key = CFStringCreateWithCString(kCFAllocatorDefault, kIOHIDVendorIDKey, kCFStringEncodingUTF8);
-    if (vid_key == null) return false;
-    defer CFRelease(vid_key);
+    // Virtual twin: present if some device HAS a Transport. Built-in:
+    // present if some device LACKS a VendorID.
+    const probe_key = CFStringCreateWithCString(kCFAllocatorDefault, if (is_virtual_twin) kIOHIDTransportKey else kIOHIDVendorIDKey, kCFStringEncodingUTF8);
+    if (probe_key == null) return false;
+    defer CFRelease(probe_key);
 
     for (buf) |ref_const| {
         const dev: IOHIDDeviceRef = @constCast(ref_const);
-        if (IOHIDDeviceGetProperty(dev, vid_key) == null) return true;
+        const has_property = IOHIDDeviceGetProperty(dev, probe_key) != null;
+        if (has_property == is_virtual_twin) return true;
     }
     return false;
 }

@@ -96,7 +96,18 @@ pub fn init(buffer: []const u8) !Tokenizer {
     };
 }
 
-pub fn get_token(self: *Tokenizer) ?Token {
+/// Lexer-level failures. The tokenizer stops at the offending
+/// position; the parser reports these as parse errors.
+pub const TokenizeError = error{
+    /// `:` with no command text or reference on the same line.
+    EmptyCommand,
+    /// `;` with no mode name on the same line.
+    MissingModeName,
+    /// String literal with no closing quote before end of input.
+    UnterminatedString,
+};
+
+pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
     self.skipWhitespace();
 
     var token = Token{
@@ -156,11 +167,11 @@ pub fn get_token(self: *Tokenizer) ?Token {
         },
         '"' => {
             token.type = .Token_String;
-            token.text = self.acceptString();
+            token.text = try self.acceptString();
         },
         '#' => {
             _ = self.acceptUntil('\n');
-            token = self.get_token() orelse return null;
+            token = (try self.get_token()) orelse return null;
         },
         '-' => {
             if (self.accept(">") != null) {
@@ -171,11 +182,15 @@ pub fn get_token(self: *Tokenizer) ?Token {
             }
         },
         ';' => {
-            self.skipWhitespace();
+            // The mode name must be on the same line: skipping the
+            // newline here stole the next rule's first token as the
+            // mode name.
+            _ = self.acceptRun(" \t");
             token.type = .Token_Activate;
             token.line = self.line;
             token.cursor = self.cursor;
             token.text = self.acceptIdentifier();
+            if (token.text.len == 0) return error.MissingModeName;
         },
         ':' => {
             if (self.accept(":") != null) {
@@ -188,13 +203,17 @@ pub fn get_token(self: *Tokenizer) ?Token {
                 token.type = .Token_Colon;
                 token.text = ":";
             } else {
-                self.skipWhitespace();
+                // The command must start on the same line. Skipping
+                // newlines here swallowed the next config line as the
+                // command of a rule that had none.
+                _ = self.acceptRun(" \t\r");
                 token.line = self.line;
                 token.cursor = self.cursor;
                 token.type = .Token_Command;
 
                 // in case of a command, it can be either empty (followed by reference) or a raw command
-                const next = self.peekRune() orelse return null;
+                const next = self.peekRune() orelse return error.EmptyCommand;
+                if (next[0] == '\n') return error.EmptyCommand;
                 if (next[0] != '@') {
                     token.text = self.acceptCommand();
                 } else {
@@ -309,16 +328,18 @@ fn acceptCommand(self: *Tokenizer) []const u8 {
     while (self.peekRune()) |r| {
         self.moveOver(r);
         if (r[0] == '\\') {
+            // Line continuation; accept CRLF as well as LF.
+            _ = self.accept("\r");
             _ = self.accept("\n");
         }
         if (self.accept("\n") != null) {
             break;
         }
     }
-    return std.mem.trimEnd(u8, self.buffer[start..self.pos], "\n");
+    return std.mem.trimEnd(u8, self.buffer[start..self.pos], "\r\n");
 }
 
-fn acceptString(self: *Tokenizer) []const u8 {
+fn acceptString(self: *Tokenizer) TokenizeError![]const u8 {
     const start = self.pos;
 
     while (self.peekRune()) |r| {
@@ -349,11 +370,11 @@ fn acceptString(self: *Tokenizer) []const u8 {
     }
 
     // If we reach here, string wasn't closed properly
-    return self.buffer[start..self.pos];
+    return error.UnterminatedString;
 }
 
 fn skipWhitespace(self: *Tokenizer) void {
-    _ = self.acceptRun(" \t\n");
+    _ = self.acceptRun(" \t\r\n");
 }
 
 fn resolveIdentifierType(token: Token) TokenType {
@@ -433,16 +454,16 @@ test "tokenize" {
     var tokenizer = try init(test_content);
 
     // Just verify we can tokenize a simple hotkey
-    const token1 = tokenizer.get_token();
+    const token1 = try tokenizer.get_token();
     try std.testing.expect(token1 != null);
     try std.testing.expectEqual(TokenType.Token_Modifier, token1.?.type);
     try std.testing.expectEqualStrings("cmd", token1.?.text);
 
-    const token2 = tokenizer.get_token();
+    const token2 = try tokenizer.get_token();
     try std.testing.expect(token2 != null);
     try std.testing.expectEqual(TokenType.Token_Dash, token2.?.type);
 
-    const token3 = tokenizer.get_token();
+    const token3 = try tokenizer.get_token();
     try std.testing.expect(token3 != null);
     try std.testing.expectEqual(TokenType.Token_Key, token3.?.type);
     try std.testing.expectEqualStrings("a", token3.?.text);
@@ -482,20 +503,20 @@ test "tokenize brace block with colon separators" {
         .{ .type = .Token_EndBlock, .text = "}" },
     };
     for (expected) |e| {
-        const tok = tokenizer.get_token();
+        const tok = try tokenizer.get_token();
         try std.testing.expect(tok != null);
         try std.testing.expectEqual(e.type, tok.?.type);
         try std.testing.expectEqualStrings(e.text, tok.?.text);
     }
-    try std.testing.expect(tokenizer.get_token() == null);
+    try std.testing.expect(try tokenizer.get_token() == null);
 }
 
 test "multi-digit number lexes as one Token_Key" {
     var tokenizer = try init("120 ms");
-    const t1 = tokenizer.get_token().?;
+    const t1 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Key, t1.type);
     try std.testing.expectEqualStrings("120", t1.text);
-    const t2 = tokenizer.get_token().?;
+    const t2 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Identifier, t2.type);
     try std.testing.expectEqualStrings("ms", t2.text);
 }
@@ -503,9 +524,9 @@ test "multi-digit number lexes as one Token_Key" {
 test "single-digit hotkey key still works" {
     // Regression: `cmd - 1` should still produce a single Token_Key("1").
     var tokenizer = try init("cmd - 1");
-    _ = tokenizer.get_token().?; // cmd
-    _ = tokenizer.get_token().?; // -
-    const t = tokenizer.get_token().?;
+    _ = (try tokenizer.get_token()).?; // cmd
+    _ = (try tokenizer.get_token()).?; // -
+    const t = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Key, t.type);
     try std.testing.expectEqualStrings("1", t.text);
 }
@@ -516,13 +537,13 @@ test "colon outside block still grabs command" {
     const input = "cmd - h : echo hi";
     var tokenizer = try init(input);
 
-    const t1 = tokenizer.get_token().?;
+    const t1 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Modifier, t1.type);
-    const t2 = tokenizer.get_token().?;
+    const t2 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Dash, t2.type);
-    const t3 = tokenizer.get_token().?;
+    const t3 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Key, t3.type);
-    const t4 = tokenizer.get_token().?;
+    const t4 = (try tokenizer.get_token()).?;
     try std.testing.expectEqual(TokenType.Token_Command, t4.type);
     try std.testing.expectEqualStrings("echo hi", t4.text);
 }
@@ -532,13 +553,13 @@ test "tokenize option" {
     var tokenizer = try init(test_content);
 
     // First token should be .shell
-    const token1 = tokenizer.get_token();
+    const token1 = try tokenizer.get_token();
     try std.testing.expect(token1 != null);
     try std.testing.expectEqual(TokenType.Token_Option, token1.?.type);
     try std.testing.expectEqualStrings("shell", token1.?.text);
 
     // Second token should be the string
-    const token2 = tokenizer.get_token();
+    const token2 = try tokenizer.get_token();
     try std.testing.expect(token2 != null);
     try std.testing.expectEqual(TokenType.Token_String, token2.?.type);
     try std.testing.expectEqualStrings("/bin/zsh", token2.?.text);
@@ -582,14 +603,14 @@ test "tokenize command invocations" {
         var tokenizer = try init(test_case.input);
 
         inline for (test_case.expected) |expected| {
-            const token = tokenizer.get_token();
+            const token = try tokenizer.get_token();
             try std.testing.expect(token != null);
             try std.testing.expectEqual(expected.type, token.?.type);
             try std.testing.expectEqualStrings(expected.text, token.?.text);
         }
 
         // Ensure no more tokens
-        const final_token = tokenizer.get_token();
+        const final_token = try tokenizer.get_token();
         try std.testing.expect(final_token == null);
     }
 }
@@ -632,14 +653,14 @@ test "tokenize command with colon and reference" {
         var tokenizer = try init(test_case.input);
 
         inline for (test_case.expected) |expected| {
-            const token = tokenizer.get_token();
+            const token = try tokenizer.get_token();
             try std.testing.expect(token != null);
             try std.testing.expectEqual(expected.type, token.?.type);
             try std.testing.expectEqualStrings(expected.text, token.?.text);
         }
 
         // Ensure no more tokens
-        const final_token = tokenizer.get_token();
+        const final_token = try tokenizer.get_token();
         try std.testing.expect(final_token == null);
     }
 }
@@ -728,9 +749,59 @@ test "tokenize string with escape sequences" {
     inline for (tests) |test_case| {
         var tokenizer = try init(test_case.input);
 
-        const token = tokenizer.get_token();
+        const token = try tokenizer.get_token();
         try std.testing.expect(token != null);
         try std.testing.expectEqual(TokenType.Token_String, token.?.type);
         try std.testing.expectEqualStrings(test_case.expected, token.?.text);
     }
+}
+
+test "colon with no command on the same line is an error" {
+    // The next line must not be swallowed as the command.
+    var tokenizer = try init("cmd - a :\ncmd - b : echo hi");
+    _ = try tokenizer.get_token(); // cmd
+    _ = try tokenizer.get_token(); // -
+    _ = try tokenizer.get_token(); // a
+    try std.testing.expectError(error.EmptyCommand, tokenizer.get_token());
+
+    // Same at end of input.
+    var eof_tokenizer = try init("cmd - a :");
+    _ = try eof_tokenizer.get_token(); // cmd
+    _ = try eof_tokenizer.get_token(); // -
+    _ = try eof_tokenizer.get_token(); // a
+    try std.testing.expectError(error.EmptyCommand, eof_tokenizer.get_token());
+}
+
+test "semicolon with no mode name on the same line is an error" {
+    var tokenizer = try init("cmd - a ;\ncmd - b : echo hi");
+    _ = try tokenizer.get_token(); // cmd
+    _ = try tokenizer.get_token(); // -
+    _ = try tokenizer.get_token(); // a
+    try std.testing.expectError(error.MissingModeName, tokenizer.get_token());
+}
+
+test "unterminated string is an error" {
+    var tokenizer = try init("\"unclosed");
+    try std.testing.expectError(error.UnterminatedString, tokenizer.get_token());
+}
+
+test "CRLF config does not leak CR into commands" {
+    var tokenizer = try init("cmd - h : echo hi\r\ncmd - j : echo bye\r\n");
+
+    const expected = [_]struct { type: TokenType, text: []const u8 }{
+        .{ .type = .Token_Modifier, .text = "cmd" },
+        .{ .type = .Token_Dash, .text = "-" },
+        .{ .type = .Token_Key, .text = "h" },
+        .{ .type = .Token_Command, .text = "echo hi" },
+        .{ .type = .Token_Modifier, .text = "cmd" },
+        .{ .type = .Token_Dash, .text = "-" },
+        .{ .type = .Token_Key, .text = "j" },
+        .{ .type = .Token_Command, .text = "echo bye" },
+    };
+    for (expected) |e| {
+        const tok = (try tokenizer.get_token()).?;
+        try std.testing.expectEqual(e.type, tok.type);
+        try std.testing.expectEqualStrings(e.text, tok.text);
+    }
+    try std.testing.expect(try tokenizer.get_token() == null);
 }

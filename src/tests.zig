@@ -1709,7 +1709,10 @@ test "mode declaration command references" {
 test "empty command followed by process group" {
     const allocator = std.testing.allocator;
 
-    // Test case: empty command token followed by process group on next line
+    // A ':' with nothing after it on the same line is a syntax error.
+    // It used to grab the next line's '@browsers' as the command, which
+    // made this config fail with a misleading error about the process
+    // group reference instead of about the empty command.
     const config =
         \\.define browsers ["firefox", "chrome"]
         \\cmd - a [
@@ -1728,10 +1731,30 @@ test "empty command followed by process group" {
     const result = parser.parseWithPath(&mappings, config, "test.conf");
     try std.testing.expectError(error.ParseErrorOccurred, result);
 
-    // TODO: our syntax design doesn't make this easy: the error is about command, but the @browsers is a process group reference
-    // I don't see a easy way around this besides look ahead infinitely to make sure the next token is indeed a process group
     const parse_err = parser.error_info.?;
-    try std.testing.expectEqualStrings("Command '@browsers' not found. Did you forget to define it with '.define browsers : ...'?", parse_err.message);
+    try std.testing.expectEqualStrings("Expected command text or command reference after ':'", parse_err.message);
+}
+
+test "colon at end of line is a parse error" {
+    const allocator = std.testing.allocator;
+
+    var mappings = try Mappings.init(allocator, std.testing.io);
+    defer mappings.deinit();
+
+    var parser = try Parser.init(allocator, std.testing.io);
+    defer parser.deinit();
+
+    // The command must not be the next line's rule.
+    const config =
+        \\cmd - a :
+        \\cmd - b : echo "b"
+    ;
+    const result = parser.parseWithPath(&mappings, config, "test.conf");
+    try std.testing.expectError(error.ParseErrorOccurred, result);
+
+    const parse_err = parser.error_info.?;
+    try std.testing.expectEqualStrings("Expected command text or command reference after ':'", parse_err.message);
+    try std.testing.expectEqual(@as(usize, 1), parse_err.line);
 }
 
 test "mode activation with process groups" {

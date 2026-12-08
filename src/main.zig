@@ -229,7 +229,7 @@ pub fn main(init: std.process.Init) !void {
     var skhd = try Skhd.init(gpa, io, resolved_config_file, verbose, profile);
     defer skhd.deinit();
 
-    applyConfigPaths(gpa, skhd.mappings.paths.items);
+    skhd.applyConfigPaths();
 
     if (verbose) {
         log.info("Using config file: {s}", .{resolved_config_file});
@@ -434,36 +434,6 @@ fn inheritUserPath(allocator: std.mem.Allocator, io: std.Io) void {
         return;
     }
     log.info("PATH inherited from {s}: {s}", .{ shell, captured });
-}
-
-/// Prepend `.path` directive entries to PATH. Called after inheritUserPath so
-/// the layering is:
-///   `<.path entries, in declaration order> : <inherited PATH>`
-/// Explicit user entries take precedence over what shell inheritance found,
-/// which matters for tool-version-managers (mise/asdf shims) where the user
-/// wants the shim dir resolved before any system tool of the same name.
-fn applyConfigPaths(allocator: std.mem.Allocator, entries: []const []const u8) void {
-    if (entries.len == 0) return;
-
-    const current = @import("utils.zig").getenv("PATH") orelse "";
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
-
-    for (entries) |entry| {
-        buf.appendSlice(allocator, entry) catch return;
-        buf.append(allocator, ':') catch return;
-    }
-    buf.appendSlice(allocator, current) catch return;
-    buf.append(allocator, 0) catch return;
-
-    if (c.setenv("PATH", @ptrCast(buf.items.ptr), 1) != 0) {
-        log.warn("PATH apply: setenv failed", .{});
-        return;
-    }
-    // info, not warn: routine startup diagnostic (mirrors the inherited-PATH
-    // info line above), not an error — keep it out of the release log.
-    log.info("PATH after .path directives: {s}", .{buf.items[0 .. buf.items.len - 1]});
 }
 
 /// Resolve config file path following XDG spec

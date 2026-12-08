@@ -46,6 +46,10 @@ current_mode: ?*Mode = null,
 event_tap: EventTap,
 config_file: []const u8,
 verbose: bool,
+/// PATH as it was before any config `.path` entries were prepended.
+/// Captured on the first apply so a hot reload rebuilds PATH from that
+/// base instead of stacking the previous config's prefixes forever.
+path_base: ?[]u8 = null,
 hotloader: ?*Hotload = null,
 hotload_enabled: bool = false,
 tracer: Tracer,
@@ -231,6 +235,7 @@ pub fn deinit(self: *Skhd) void {
     self.mappings.deinit();
     self.allocator.free(self.sequence_prefix);
     self.allocator.free(self.config_file);
+    if (self.path_base) |p| self.allocator.free(p);
 }
 
 /// Translate parsed `.remap { tap, hold, ... }` rules into the
@@ -1681,6 +1686,58 @@ fn handleSigint(_: std.posix.SIG) callconv(.c) void {
     stop_requested.store(true, .release);
 }
 
+/// Rebuild PATH as `<.path entries, in declaration order> : <base>`, where
+/// base is PATH as it was before any `.path` entry was applied. Called once
+/// at startup (after inheritUserPath) and again after every successful
+/// reload, so entries the new config dropped really stop being prepended.
+pub fn applyConfigPaths(self: *Skhd) void {
+    if (self.path_base == null) {
+        const inherited = @import("utils.zig").getenv("PATH") orelse "";
+        self.path_base = self.allocator.dupe(u8, inherited) catch return;
+    }
+
+    const path = buildPath(self.allocator, self.mappings.paths.items, self.path_base.?) catch return;
+    defer self.allocator.free(path);
+
+    const path_z = self.allocator.dupeSentinel(u8, path, 0) catch return;
+    defer self.allocator.free(path_z);
+
+    if (c.setenv("PATH", path_z.ptr, 1) != 0) {
+        log.warn("PATH apply: setenv failed", .{});
+        return;
+    }
+    // info, not warn: routine startup/reload diagnostic, not an error —
+    // keep it out of the release log.
+    log.info("PATH after .path directives: {s}", .{path});
+}
+
+/// Join `.path` entries onto `base`. Split out so the reload behavior
+/// (previous config's prefixes disappear) is testable without mutating the
+/// process environment.
+fn buildPath(allocator: std.mem.Allocator, entries: []const []const u8, base: []const u8) ![]u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    errdefer buf.deinit(allocator);
+    for (entries) |entry| {
+        try buf.appendSlice(allocator, entry);
+        try buf.append(allocator, ':');
+    }
+    try buf.appendSlice(allocator, base);
+    return buf.toOwnedSlice(allocator);
+}
+
+test "buildPath: reload replaces the previous config's prefix" {
+    const allocator = std.testing.allocator;
+    const base = "/usr/bin:/bin";
+
+    const first = try buildPath(allocator, &.{"/old/shim"}, base);
+    defer allocator.free(first);
+    try std.testing.expectEqualStrings("/old/shim:/usr/bin:/bin", first);
+
+    const second = try buildPath(allocator, &.{"/new/shim"}, base);
+    defer allocator.free(second);
+    try std.testing.expectEqualStrings("/new/shim:/usr/bin:/bin", second);
+}
+
 /// Reload configuration from file
 pub fn reloadConfig(self: *Skhd) !void {
     log.info("Reloading configuration from: {s}", .{self.config_file});
@@ -1764,6 +1821,10 @@ pub fn reloadConfig(self: *Skhd) !void {
         log.warn("hot reload: could not forward updated rules to skhd-grabber: {s}", .{@errorName(err)});
     };
     self.syncKeyboardWatch();
+
+    // The new config may add, change, or drop `.path` entries. Rebuild from
+    // the pre-config base so the previous file's prefixes don't linger.
+    self.applyConfigPaths();
 
     self.requestHotReloadRefresh();
 

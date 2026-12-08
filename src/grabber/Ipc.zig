@@ -5,7 +5,9 @@
 //! revisits this when per-uid lifecycle lands.
 
 const std = @import("std");
+const posix = std.posix;
 
+const c = @import("c.zig");
 const protocol = @import("grabber_protocol");
 
 const log = std.log.scoped(.grabber_ipc);
@@ -67,6 +69,16 @@ const Inbound = struct {
 };
 
 pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream) !ServeResult {
+    // The trusted identity is the kernel's, not the hello payload's. The
+    // listening socket is mode 0666 so several local users can connect,
+    // and anyone who can connect can put any number in hello.uid. Ask the
+    // kernel who is actually on the other end before trusting a message;
+    // a lookup failure closes the session (fail closed).
+    const peer_uid = peerUid(stream.socket.handle) catch |err| {
+        log.warn("peer uid lookup failed: {s} — closing session", .{@errorName(err)});
+        return err;
+    };
+
     // Per-session state: the protocol expects hello first; record the
     // client uid for subsequent messages and reject anything else
     // before hello.
@@ -99,7 +111,7 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream
         const kind = msg.type;
 
         if (std.mem.eql(u8, kind, "hello")) {
-            client_uid = try handleHello(allocator, &sw, msg);
+            client_uid = try handleHello(allocator, &sw, msg, peer_uid);
         } else if (std.mem.eql(u8, kind, "apply_rules")) {
             if (client_uid == null) {
                 try sendError(allocator, &sw, "no_hello", "send hello before apply_rules");
@@ -125,11 +137,18 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream
     }
 }
 
-fn handleHello(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, msg: Inbound) !u32 {
+fn handleHello(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, msg: Inbound, peer_uid: u32) !u32 {
     const uid = msg.uid orelse {
         try sendError(allocator, sw, "bad_hello", "missing 'uid'");
         return error.BadHello;
     };
+    if (!uidMatches(peer_uid, uid)) {
+        // A claimed uid that disagrees with the kernel's is an attempt to
+        // act as another user against a root daemon. Refuse before any
+        // state (including the session uid) is set from the message.
+        try sendError(allocator, sw, "uid_mismatch", "hello uid does not match the connecting user");
+        return error.UidMismatch;
+    }
     const version = msg.version orelse {
         try sendError(allocator, sw, "bad_hello", "missing 'version'");
         return error.BadHello;
@@ -143,7 +162,8 @@ fn handleHello(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, msg:
     // running grabber's version (extra field; older agents ignore it).
     try protocol.writeMessage(&sw.interface, allocator, .{ .type = "ok", .grabber_version = grabber_version });
     try sw.interface.flush();
-    return uid;
+    // Return the kernel-verified uid, not the (now equal) claimed one.
+    return peer_uid;
 }
 
 /// Validate the apply_rules payload, deep-copy rules+remaps so they
@@ -225,4 +245,32 @@ fn sendError(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, code: 
         .message = message,
     });
     try sw.interface.flush();
+}
+
+/// Effective uid of the process on the other end of a connected Unix
+/// socket, as reported by the kernel (getpeereid(2)).
+fn peerUid(fd: posix.fd_t) !u32 {
+    var euid: std.c.uid_t = 0;
+    var egid: std.c.gid_t = 0;
+    if (c.getpeereid(fd, &euid, &egid) != 0) return error.PeerUidUnavailable;
+    return @intCast(euid);
+}
+
+/// A hello may only name the user the kernel says opened the socket.
+fn uidMatches(peer_uid: u32, claimed_uid: u32) bool {
+    return peer_uid == claimed_uid;
+}
+
+test "peer uid comes from the kernel and must match hello" {
+    var fds: [2]posix.fd_t = undefined;
+    try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    const uid = try peerUid(fds[1]);
+    try std.testing.expectEqual(@as(u32, @intCast(std.c.getuid())), uid);
+    try std.testing.expect(uidMatches(uid, uid));
+    try std.testing.expect(!uidMatches(uid, uid + 1));
+    // Not a connected socket: fail closed rather than guessing a uid.
+    try std.testing.expectError(error.PeerUidUnavailable, peerUid(-1));
 }

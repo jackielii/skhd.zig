@@ -379,8 +379,9 @@ const Daemon = struct {
         errdefer server.deinit(io);
 
         bound_socket_path = socket_path;
-        // Mode 0666 so any logged-in user's agent can connect. Per-uid
-        // auth lands in D5 (uid is already carried in `hello`).
+        // Mode 0666 so any logged-in user's agent can connect. The uid
+        // that decides which rules are active comes from getpeereid, not
+        // from the client's hello message (see Ipc.serve).
         chmodPath(socket_path, 0o666) catch |err| {
             log.warn("chmod {s} failed: {s}", .{ socket_path, @errorName(err) });
         };
@@ -2596,4 +2597,11 @@ test "dispatcher: replayed prefix still participates in a pending permissive hol
     _ = h.key(&slots, 0, 0x04, false);
     _ = h.key(&slots, 0, 0x39, false);
     for (capture.events[0..capture.len]) |event| try t.expect(event.usage != 0x29);
+}
+
+// Force analysis of Ipc.zig so its unit tests are collected by the grabber
+// test build; its only other reference, handleListener, is never analyzed
+// from a test.
+test {
+    _ = @import("Ipc.zig");
 }

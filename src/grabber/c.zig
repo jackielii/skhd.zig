@@ -458,6 +458,17 @@ pub extern fn recv(fd: c_int, buf: [*]u8, len: usize, flags: c_int) isize;
 pub const MSG_PEEK: c_int = 0x2;
 pub const MSG_DONTWAIT: c_int = 0x80;
 
+// send(2) for the IPC reply path, which writes on a raw fd so a
+// SO_SNDTIMEO expiry surfaces as error.Timeout instead of the
+// programmer-bug panic std.Io maps EAGAIN to.
+pub extern fn send(fd: c_int, buf: [*]const u8, len: usize, flags: c_int) isize;
+
+// getpeereid(2): the kernel's answer to "which uid is on the other end
+// of this Unix socket?". The IPC socket is mode 0666 so several local
+// uids can connect, which means the uid in the hello message is a
+// claim, not an identity — this is the identity.
+pub extern fn getpeereid(fd: c_int, euid: *std.c.uid_t, egid: *std.c.gid_t) c_int;
+
 // stdio handle for setvbuf — when launchd redirects our stdout/stderr
 // to a file, they go block-buffered; per-event log lines then aren't
 // visible until the buffer fills. We force line-buffered (or

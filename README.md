@@ -268,7 +268,7 @@ The service will:
 - `--restart-service` - Restart service
 - `--stop-service` - Stop service
 - `--status` - Combined health: agent PID, event tap, grabber, dext, TCC
-- PID file management (`/tmp/skhd_$USER.pid`)
+- PID file management (`~/Library/Caches/com.jackielii.skhd/skhd.pid`)
 - Service logging (`~/Library/Logs/skhd.log`)
 
 ### System Grabber (caps_lock-class tap-hold, opt-in)
@@ -760,8 +760,9 @@ Extensions**.
 
 ```bash
 skhd --uninstall-service       # removes the LaunchAgent
-sudo skhd --uninstall-grabber  # removes skhd-grabber + the VHIDD
-                               # daemon launchd plist we wrote
+sudo skhd --uninstall-grabber  # removes skhd-grabber (the VHIDD
+                               # daemon's plist is left in place — its
+                               # launchd label is shared, not provably ours)
 ```
 
 `--uninstall-service` prints any follow-up commands (the grabber

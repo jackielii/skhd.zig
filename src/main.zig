@@ -171,6 +171,13 @@ pub fn main(init: std.process.Init) !void {
             const path = consumeOptionalPath(args, &i) orelse grabber_protocol.default_socket_path;
             grabber_cli.grabberTestRule(gpa, io, path) catch |err| exitWithError("--grabber-test-rule", err);
             return;
+        } else {
+            // A typo must not silently daemonize: `skhd --typo` used to fall
+            // through and start (or replace) the hotkey daemon with default
+            // settings, which looks like the daemon ignoring its flags.
+            std.debug.print("Error: unrecognized argument '{s}'\n\n", .{args[i]});
+            printHelp();
+            std.process.exit(1);
         }
     }
 
@@ -200,9 +207,13 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Write PID file
-    try service.writePidFile(gpa, io);
-    defer service.removePidFile(gpa, io);
+    // Write PID file. Only the daemon owns it: a foreground `-V` run used to
+    // overwrite the running agent's PID file, so `--reload` then signaled the
+    // foreground process (which ignores nothing but isn't the daemon).
+    if (!verbose) {
+        try service.writePidFile(gpa, io);
+    }
+    defer if (!verbose) service.removePidFile(gpa, io);
 
     // Capture stderr to ~/Library/Logs/skhd.log when launched as a daemon
     // (SMAppService wires stderr to /dev/null). Skipped for `-V` so verbose
@@ -218,7 +229,7 @@ pub fn main(init: std.process.Init) !void {
     var skhd = try Skhd.init(gpa, io, resolved_config_file, verbose, profile);
     defer skhd.deinit();
 
-    applyConfigPaths(gpa, skhd.mappings.paths.items);
+    skhd.applyConfigPaths();
 
     if (verbose) {
         log.info("Using config file: {s}", .{resolved_config_file});
@@ -425,36 +436,6 @@ fn inheritUserPath(allocator: std.mem.Allocator, io: std.Io) void {
     log.info("PATH inherited from {s}: {s}", .{ shell, captured });
 }
 
-/// Prepend `.path` directive entries to PATH. Called after inheritUserPath so
-/// the layering is:
-///   `<.path entries, in declaration order> : <inherited PATH>`
-/// Explicit user entries take precedence over what shell inheritance found,
-/// which matters for tool-version-managers (mise/asdf shims) where the user
-/// wants the shim dir resolved before any system tool of the same name.
-fn applyConfigPaths(allocator: std.mem.Allocator, entries: []const []const u8) void {
-    if (entries.len == 0) return;
-
-    const current = @import("utils.zig").getenv("PATH") orelse "";
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
-
-    for (entries) |entry| {
-        buf.appendSlice(allocator, entry) catch return;
-        buf.append(allocator, ':') catch return;
-    }
-    buf.appendSlice(allocator, current) catch return;
-    buf.append(allocator, 0) catch return;
-
-    if (c.setenv("PATH", @ptrCast(buf.items.ptr), 1) != 0) {
-        log.warn("PATH apply: setenv failed", .{});
-        return;
-    }
-    // info, not warn: routine startup diagnostic (mirrors the inherited-PATH
-    // info line above), not an error — keep it out of the release log.
-    log.info("PATH after .path directives: {s}", .{buf.items[0 .. buf.items.len - 1]});
-}
-
 /// Resolve config file path following XDG spec
 /// Tries in order:
 /// 1. $XDG_CONFIG_HOME/skhd/<filename>
@@ -476,6 +457,12 @@ fn applyConfigPaths(allocator: std.mem.Allocator, entries: []const []const u8) v
 fn maybeInstallGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
     if (grabber_cli.isGrabberInstalled(io)) {
         std.debug.print("\nskhd-grabber is already installed.\n", .{});
+        // A plist written by an older version bakes a versioned Cellar path
+        // that `brew cleanup` deletes. Re-render when it no longer matches
+        // the current binary instead of trusting that the file exists.
+        grabber_cli.refreshInstalledGrabberPlist(allocator, io) catch |err| {
+            std.debug.print("(could not check the skhd-grabber plist: {s})\n", .{@errorName(err)});
+        };
         return;
     }
 

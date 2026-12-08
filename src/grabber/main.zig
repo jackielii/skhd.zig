@@ -657,6 +657,12 @@ const Daemon = struct {
             }
         }
         if (idx) |i| _ = self.subscriptions.orderedRemove(i);
+        // The layer-push target may be this socket. Forget it before the
+        // fd closes so a teardown in applyLatestRules cannot push to a
+        // dead (or reused) handle.
+        if (self.layer_ctx.stream) |s| {
+            if (s.socket.handle == sub.fd) self.layer_ctx.stream = null;
+        }
         log.info("subscription closed: uid={d} (total subs={d})", .{ sub.uid, self.subscriptions.items.len });
         self.freeSubscription(sub);
         self.applyLatestRules() catch |err| {
@@ -873,6 +879,13 @@ const Daemon = struct {
     }
 
     fn teardownSeize(self: *Daemon) void {
+        // The agent only leaves a grabber-driven mode on an explicit empty
+        // mode_change push, and a key that was held when the seize went
+        // away must not stay "held" in our aggregator — the next press of
+        // that key would be dropped as a duplicate. Both before any
+        // manager closes.
+        if (self.layer_ctx.stream != null) layerPushSink(&self.layer_ctx, "", false);
+        self.seize_ctx.state.clear();
         if (self.seize) |s| {
             s.stop();
             s.deinit();

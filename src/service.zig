@@ -436,8 +436,11 @@ pub fn getServicePath(allocator: std.mem.Allocator) ![]const u8 {
 /// plist is silently disallowed by BTM on Sequoia/Tahoe — that's the
 /// "skhd doesn't always start after reboot" bug at its root).
 pub fn installService(allocator: std.mem.Allocator, io: std.Io) !void {
-    cleanupLegacyInstall(allocator, io);
+    // Register first: cleanupLegacyInstall deletes the legacy plist, so
+    // doing it before a failing register would leave the user with no
+    // autostart at all.
     try registerWithBTM();
+    cleanupLegacyInstall(allocator, io);
 }
 
 pub fn uninstallService(allocator: std.mem.Allocator, io: std.Io) !void {

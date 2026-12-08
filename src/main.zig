@@ -171,6 +171,13 @@ pub fn main(init: std.process.Init) !void {
             const path = consumeOptionalPath(args, &i) orelse grabber_protocol.default_socket_path;
             grabber_cli.grabberTestRule(gpa, io, path) catch |err| exitWithError("--grabber-test-rule", err);
             return;
+        } else {
+            // A typo must not silently daemonize: `skhd --typo` used to fall
+            // through and start (or replace) the hotkey daemon with default
+            // settings, which looks like the daemon ignoring its flags.
+            std.debug.print("Error: unrecognized argument '{s}'\n\n", .{args[i]});
+            printHelp();
+            std.process.exit(1);
         }
     }
 

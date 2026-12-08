@@ -101,6 +101,8 @@ pub fn init(buffer: []const u8) !Tokenizer {
 pub const TokenizeError = error{
     /// `:` with no command text or reference on the same line.
     EmptyCommand,
+    /// `;` with no mode name on the same line.
+    MissingModeName,
 };
 
 pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
@@ -178,11 +180,15 @@ pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
             }
         },
         ';' => {
-            self.skipWhitespace();
+            // The mode name must be on the same line: skipping the
+            // newline here stole the next rule's first token as the
+            // mode name.
+            _ = self.acceptRun(" \t");
             token.type = .Token_Activate;
             token.line = self.line;
             token.cursor = self.cursor;
             token.text = self.acceptIdentifier();
+            if (token.text.len == 0) return error.MissingModeName;
         },
         ':' => {
             if (self.accept(":") != null) {
@@ -760,4 +766,12 @@ test "colon with no command on the same line is an error" {
     _ = try eof_tokenizer.get_token(); // -
     _ = try eof_tokenizer.get_token(); // a
     try std.testing.expectError(error.EmptyCommand, eof_tokenizer.get_token());
+}
+
+test "semicolon with no mode name on the same line is an error" {
+    var tokenizer = try init("cmd - a ;\ncmd - b : echo hi");
+    _ = try tokenizer.get_token(); // cmd
+    _ = try tokenizer.get_token(); // -
+    _ = try tokenizer.get_token(); // a
+    try std.testing.expectError(error.MissingModeName, tokenizer.get_token());
 }

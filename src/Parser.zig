@@ -251,6 +251,7 @@ fn failOnTokenizerError(self: *Parser) !void {
     const err = self.tokenizer_error orelse return;
     const msg = switch (err) {
         error.EmptyCommand => "Expected command text or command reference after ':'",
+        error.MissingModeName => "Expected mode name after ';'",
     };
     const token = Token{
         .type = .Token_Unknown,

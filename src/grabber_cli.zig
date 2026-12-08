@@ -15,6 +15,7 @@ const utils = @import("utils.zig");
 const Mappings = @import("Mappings.zig");
 const Parser = @import("Parser.zig");
 const DeviceCheck = @import("DeviceCheck.zig");
+const service = @import("service.zig");
 
 /// The Karabiner-DriverKit-VirtualHIDDevice version skhd-grabber's IPC has
 /// been validated against. Set in build.zig (`karabiner_dext_version`),
@@ -237,6 +238,13 @@ pub fn installGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
         try allocator.dupeSentinel(u8, binary, 0);
     defer allocator.free(binary_abs);
 
+    // Bake the stable `opt/<formula>` path, not the versioned Cellar path
+    // realPathFileAlloc just produced: `brew cleanup` deletes the Cellar dir
+    // of the previous version, which would leave launchd programming a
+    // binary that no longer exists.
+    const stable_abs = try service.resolveStableExePath(allocator, io, binary_abs);
+    defer allocator.free(stable_abs);
+
     // The plist's ProgramArguments path is critical for bundle-keyed TCC:
     // when the grabber runs from inside skhd.app, TCC walks up to the
     // bundle and uses the bundle ID (com.jackielii.skhd) — same client
@@ -245,8 +253,8 @@ pub fn installGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
     // binary outside any .app, TCC keys the grant by path+cdHash and the
     // user has to approve the daemon binary separately.
     const grabber_path_for_plist = grabber_path_for_plist: {
-        if (std.mem.indexOf(u8, binary_abs, ".app/Contents/MacOS/") != null) {
-            break :grabber_path_for_plist try allocator.dupe(u8, binary_abs);
+        if (std.mem.indexOf(u8, stable_abs, ".app/Contents/MacOS/") != null) {
+            break :grabber_path_for_plist try allocator.dupe(u8, stable_abs);
         }
         std.debug.print(
             \\warning: grabber binary at {s} is not inside a .app bundle.
@@ -256,8 +264,8 @@ pub fn installGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
             \\--install-grabber from a brew-installed bundle, or use
             \\`zig build install-local` to overlay into the bundle.
             \\
-        , .{binary_abs});
-        break :grabber_path_for_plist try allocator.dupe(u8, binary_abs);
+        , .{stable_abs});
+        break :grabber_path_for_plist try allocator.dupe(u8, stable_abs);
     };
     defer allocator.free(grabber_path_for_plist);
 
@@ -329,6 +337,65 @@ fn renderGrabberPlist(allocator: std.mem.Allocator, grabber_path: []const u8) ![
     const out = try allocator.alloc(u8, out_size);
     _ = std.mem.replace(u8, grabber_plist_template, placeholder, grabber_path, out);
     return out;
+}
+
+/// The program path a freshly rendered plist should bake in: the running
+/// grabber's real path, mapped to its stable `opt/<formula>` form when it
+/// came from a Homebrew Cellar (see service.resolveStableExePath).
+fn plistProgramPath(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
+    const binary = try resolveGrabberBinary(allocator, io);
+    defer allocator.free(binary);
+
+    const real = std.Io.Dir.cwd().realPathFileAlloc(io, binary, allocator) catch
+        try allocator.dupe(u8, binary);
+    defer allocator.free(real);
+
+    return service.resolveStableExePath(allocator, io, real);
+}
+
+/// Re-render the installed LaunchDaemon plist when its ProgramArguments no
+/// longer match this install's program path. A plist written by an older
+/// version bakes a versioned Cellar path that `brew cleanup` later deletes,
+/// so "plist exists" is not the same as "plist is usable". Callers use this
+/// instead of trusting mere existence. Rewriting /Library/LaunchDaemons
+/// needs root; as a normal user this only reports what to run.
+pub fn refreshInstalledGrabberPlist(allocator: std.mem.Allocator, io: std.Io) !void {
+    if (!fileExists(io, grabber_plist_path)) return;
+
+    const program_path = plistProgramPath(allocator, io) catch return;
+    defer allocator.free(program_path);
+
+    const installed = std.Io.Dir.cwd().readFileAlloc(io, grabber_plist_path, allocator, .limited(64 * 1024)) catch return;
+    defer allocator.free(installed);
+    if (std.mem.indexOf(u8, installed, program_path) != null) return;
+
+    if (c.geteuid() != 0) {
+        std.debug.print(
+            \\
+            \\skhd-grabber plist programs a different binary than {s}.
+            \\Refresh it with:
+            \\  sudo skhd --install-grabber
+            \\
+        , .{program_path});
+        return;
+    }
+
+    const rendered = try renderGrabberPlist(allocator, program_path);
+    defer allocator.free(rendered);
+    try writePlistAbsolute(io, grabber_plist_path, rendered);
+    // launchd took the old ProgramArguments at bootstrap; reload the job so
+    // it picks up the re-rendered plist.
+    try bootstrapService(allocator, io, "system/" ++ grabber_launchd_label, grabber_plist_path);
+    std.debug.print("Re-rendered {s} (program={s})\n", .{ grabber_plist_path, program_path });
+}
+
+test "renderGrabberPlist: bakes a stable opt path, never a Cellar dir" {
+    const allocator = std.testing.allocator;
+    const stable = "/opt/homebrew/opt/skhd-zig/skhd.app/Contents/MacOS/skhd-grabber";
+    const rendered = try renderGrabberPlist(allocator, stable);
+    defer allocator.free(rendered);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, stable) != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "/Cellar/") == null);
 }
 
 /// True when the grabber LaunchDaemon plist is installed. Used by

@@ -476,6 +476,12 @@ fn applyConfigPaths(allocator: std.mem.Allocator, entries: []const []const u8) v
 fn maybeInstallGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
     if (grabber_cli.isGrabberInstalled(io)) {
         std.debug.print("\nskhd-grabber is already installed.\n", .{});
+        // A plist written by an older version bakes a versioned Cellar path
+        // that `brew cleanup` deletes. Re-render when it no longer matches
+        // the current binary instead of trusting that the file exists.
+        grabber_cli.refreshInstalledGrabberPlist(allocator, io) catch |err| {
+            std.debug.print("(could not check the skhd-grabber plist: {s})\n", .{@errorName(err)});
+        };
         return;
     }
 

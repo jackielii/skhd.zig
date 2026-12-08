@@ -479,7 +479,9 @@ pub fn build(b: *std.Build) void {
         .name = "skhd-alloc",
         .root_module = alloc_mod,
     });
-    b.installArtifact(alloc_exe);
+    // Installed only when the alloc step runs: a plain `zig build` must not
+    // put the allocation-tracking binary in zig-out/bin.
+    const alloc_install = b.addInstallArtifact(alloc_exe, .{});
     const installed_alloc_exe = b.graph.path(.install_bin, alloc_exe.name);
 
     const alloc_app_cmd = b.addSystemCommand(&[_][]const u8{
@@ -489,6 +491,7 @@ pub fn build(b: *std.Build) void {
     alloc_app_cmd.addFileArg(installed_alloc_exe);
     alloc_app_cmd.addFileArg(installed_dev_app);
     alloc_app_cmd.addArg(dev_bundle_id);
+    alloc_app_cmd.step.dependOn(&alloc_install.step);
     alloc_app_cmd.step.dependOn(b.getInstallStep());
 
     const sign_alloc_app_cmd = b.addSystemCommand(&[_][]const u8{

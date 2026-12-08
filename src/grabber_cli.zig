@@ -1204,7 +1204,11 @@ pub fn grabberTestRule(allocator: std.mem.Allocator, io: std.Io, socket_path: []
 
     try client.hello();
     try client.applyRules(&sample_rules, &.{}, false);
-    try client.bye();
+    // No bye: after a non-empty apply_rules the grabber hands this socket
+    // to its subscription path, which ignores client frames and never
+    // replies. Sending bye and waiting for ok would hang forever (see the
+    // same note in skhd.zig's reforwardToGrabber). Closing the connection
+    // is the teardown signal that path honors.
 
     std.debug.print(
         "sent test rule (caps_lock → tap escape / hold lctrl) to {s}\n",

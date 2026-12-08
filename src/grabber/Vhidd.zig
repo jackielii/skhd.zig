@@ -440,6 +440,9 @@ fn findServerSocket(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
         if (best) |existing| {
             if (std.mem.lessThan(u8, existing, entry.name)) {
                 allocator.free(existing);
+                // Clear before the fallible dupe: if it fails, the
+                // errdefer must not free the pointer we just freed.
+                best = null;
                 best = try allocator.dupe(u8, entry.name);
             }
         } else {
@@ -448,6 +451,9 @@ fn findServerSocket(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
     }
 
     const name = best orelse return error.ServerSocketAbsent;
+    // Ownership moves to `name`; clear `best` so the errdefer below
+    // cannot free it a second time if allocPrint fails.
+    best = null;
     defer allocator.free(name);
     return std.fmt.allocPrint(allocator, "{s}/{s}", .{ server_socket_dir, name });
 }

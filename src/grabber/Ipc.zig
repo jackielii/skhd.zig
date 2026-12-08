@@ -1,14 +1,98 @@
 //! Server-side handling of one IPC client session.
 //!
 //! Reads framed JSON messages, dispatches by `type`, writes back
-//! `ok`/`error`/`warn` responses. Synchronous, single-threaded — D5
-//! revisits this when per-uid lifecycle lands.
+//! `ok`/`error`/`warn` responses. Synchronous and single-threaded:
+//! serve runs on the daemon's run loop, so every socket read and write
+//! is time-bounded and a stalled client cannot block HID processing.
 
 const std = @import("std");
+const posix = std.posix;
 
+const c = @import("c.zig");
 const protocol = @import("grabber_protocol");
 
 const log = std.log.scoped(.grabber_ipc);
+
+/// How long one IPC read or write may block before the session is
+/// dropped. Long enough for a local agent to push a full rule set,
+/// short enough that a stalled client cannot park the run loop.
+const client_io_timeout_ms: u32 = 5000;
+
+fn setClientTimeouts(fd: posix.fd_t) !void {
+    // timeval.usec must stay below one second: macOS rejects an
+    // out-of-range value with EDOM instead of normalising it.
+    const tv: std.c.timeval = .{
+        .sec = @intCast(client_io_timeout_ms / std.time.ms_per_s),
+        .usec = @intCast((client_io_timeout_ms % std.time.ms_per_s) * std.time.us_per_ms),
+    };
+    for ([_]u32{ std.c.SO.RCVTIMEO, std.c.SO.SNDTIMEO }) |opt| {
+        if (std.c.setsockopt(fd, std.c.SOL.SOCKET, opt, &tv, @sizeOf(std.c.timeval)) != 0) {
+            log.warn("setsockopt(opt={d}) failed — refusing the session", .{opt});
+            return error.SetTimeoutFailed;
+        }
+    }
+}
+
+/// Read one length-prefixed frame into `buf`. Same framing as
+/// protocol.readFrame, but on a raw fd: std.Io maps the EAGAIN that a
+/// SO_RCVTIMEO read returns to a programmer-bug panic (Debug) or
+/// error.Unexpected (Release), which would defeat the timeout instead
+/// of reporting it.
+fn readFrame(fd: posix.fd_t, buf: []u8) !usize {
+    var len_bytes: [4]u8 = undefined;
+    try recvExact(fd, &len_bytes);
+    const len = std.mem.readInt(u32, &len_bytes, .big);
+    if (len > protocol.max_frame_bytes) return error.FrameTooLarge;
+    if (len > buf.len) return error.BufferTooSmall;
+    try recvExact(fd, buf[0..len]);
+    return @intCast(len);
+}
+
+fn recvExact(fd: posix.fd_t, buf: []u8) !void {
+    var off: usize = 0;
+    while (off < buf.len) {
+        const n = c.recv(fd, buf[off..].ptr, buf.len - off, 0);
+        if (n > 0) {
+            off += @intCast(n);
+            continue;
+        }
+        if (n == 0) return error.EndOfStream;
+        const errno = std.c._errno().*;
+        if (errno == @backingInt(std.c.E.INTR)) continue;
+        if (isTimeoutErrno(errno)) return error.Timeout;
+        return error.ReadFailed;
+    }
+}
+
+/// Serialize `value` and send it as one frame on a raw fd.
+fn sendMessage(allocator: std.mem.Allocator, fd: posix.fd_t, value: anytype) !void {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try protocol.writeMessage(&aw.writer, allocator, value);
+    try sendAll(fd, aw.written());
+}
+
+fn sendAll(fd: posix.fd_t, bytes: []const u8) !void {
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const n = c.send(fd, bytes[off..].ptr, bytes.len - off, 0);
+        if (n > 0) {
+            off += @intCast(n);
+            continue;
+        }
+        if (n == 0) return error.WriteFailed;
+        const errno = std.c._errno().*;
+        if (errno == @backingInt(std.c.E.INTR)) continue;
+        if (isTimeoutErrno(errno)) return error.Timeout;
+        return error.WriteFailed;
+    }
+}
+
+/// macOS reports a SO_RCVTIMEO/SNDTIMEO expiry as EAGAIN on a socket;
+/// accept ETIMEDOUT too so the mapping does not depend on that detail.
+fn isTimeoutErrno(errno: c_int) bool {
+    return errno == @backingInt(std.c.E.AGAIN) or errno == @backingInt(std.c.E.TIMEDOUT);
+}
 
 /// This grabber's build version, returned in the hello-ok reply so
 /// `skhd --status` can show the running grabber's version over IPC.
@@ -66,7 +150,24 @@ const Inbound = struct {
     fkeys_as_standard: ?bool = null,
 };
 
-pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream) !ServeResult {
+pub fn serve(allocator: std.mem.Allocator, stream: std.Io.net.Stream) !ServeResult {
+    const fd = stream.socket.handle;
+
+    // The trusted identity is the kernel's, not the hello payload's. The
+    // listening socket is mode 0666 so several local users can connect,
+    // and anyone who can connect can put any number in hello.uid. Ask the
+    // kernel who is actually on the other end before trusting a message;
+    // a lookup failure closes the session (fail closed).
+    const peer_uid = peerUid(fd) catch |err| {
+        log.warn("peer uid lookup failed: {s} — closing session", .{@errorName(err)});
+        return err;
+    };
+
+    // This runs inline on the daemon's run loop, so a connected client
+    // that goes silent mid-frame (or never reads its reply) must not be
+    // able to block HID processing. Bound both directions.
+    try setClientTimeouts(fd);
+
     // Per-session state: the protocol expects hello first; record the
     // client uid for subsequent messages and reject anything else
     // before hello.
@@ -76,21 +177,20 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream
     // the shared protocol declares valid.
     var buf: [protocol.max_frame_bytes]u8 = undefined;
 
-    var rbuf: [4096]u8 = undefined;
-    var sr = stream.reader(io, &rbuf);
-    var wbuf: [4096]u8 = undefined;
-    var sw = stream.writer(io, &wbuf);
-
     while (true) {
-        const n = protocol.readFrame(&sr.interface, &buf) catch |err| switch (err) {
+        const n = readFrame(fd, &buf) catch |err| switch (err) {
             error.EndOfStream => return .closed, // peer closed; end of session
+            error.Timeout => {
+                log.warn("client read timed out — closing session", .{});
+                return .closed;
+            },
             else => return err,
         };
 
         var parsed = std.json.parseFromSlice(Inbound, allocator, buf[0..n], .{
             .ignore_unknown_fields = true,
         }) catch |err| {
-            try sendError(allocator, &sw, "bad_json", @errorName(err));
+            try sendError(allocator, fd, "bad_json", @errorName(err));
             return err;
         };
         defer parsed.deinit();
@@ -99,13 +199,13 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream
         const kind = msg.type;
 
         if (std.mem.eql(u8, kind, "hello")) {
-            client_uid = try handleHello(allocator, &sw, msg);
+            client_uid = try handleHello(allocator, fd, msg, peer_uid);
         } else if (std.mem.eql(u8, kind, "apply_rules")) {
             if (client_uid == null) {
-                try sendError(allocator, &sw, "no_hello", "send hello before apply_rules");
+                try sendError(allocator, fd, "no_hello", "send hello before apply_rules");
                 return error.ProtocolViolation;
             }
-            const applied = try handleApplyRules(allocator, &sw, msg, client_uid.?);
+            const applied = try handleApplyRules(allocator, fd, msg, client_uid.?);
             if (applied) |a| {
                 // Hand the parsed rules back to the daemon along with
                 // ownership of the connection. The daemon turns this
@@ -116,34 +216,41 @@ pub fn serve(allocator: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream
             // Empty apply_rules clears the rule set. Continue
             // handling further messages on the same connection.
         } else if (std.mem.eql(u8, kind, "bye")) {
-            try sendOk(allocator, &sw);
+            try sendOk(allocator, fd);
             return .closed;
         } else {
-            try sendError(allocator, &sw, "unknown_type", kind);
+            try sendError(allocator, fd, "unknown_type", kind);
             return error.UnknownMessageType;
         }
     }
 }
 
-fn handleHello(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, msg: Inbound) !u32 {
+fn handleHello(allocator: std.mem.Allocator, fd: posix.fd_t, msg: Inbound, peer_uid: u32) !u32 {
     const uid = msg.uid orelse {
-        try sendError(allocator, sw, "bad_hello", "missing 'uid'");
+        try sendError(allocator, fd, "bad_hello", "missing 'uid'");
         return error.BadHello;
     };
+    if (!uidMatches(peer_uid, uid)) {
+        // A claimed uid that disagrees with the kernel's is an attempt to
+        // act as another user against a root daemon. Refuse before any
+        // state (including the session uid) is set from the message.
+        try sendError(allocator, fd, "uid_mismatch", "hello uid does not match the connecting user");
+        return error.UidMismatch;
+    }
     const version = msg.version orelse {
-        try sendError(allocator, sw, "bad_hello", "missing 'version'");
+        try sendError(allocator, fd, "bad_hello", "missing 'version'");
         return error.BadHello;
     };
     if (version != protocol.protocol_version) {
-        try sendError(allocator, sw, "version_mismatch", "agent and grabber differ on protocol version");
+        try sendError(allocator, fd, "version_mismatch", "agent and grabber differ on protocol version");
         return error.VersionMismatch;
     }
     log.info("hello from uid={d} version={d}", .{ uid, version });
     // Reply ok with our build version so the status path can read the
     // running grabber's version (extra field; older agents ignore it).
-    try protocol.writeMessage(&sw.interface, allocator, .{ .type = "ok", .grabber_version = grabber_version });
-    try sw.interface.flush();
-    return uid;
+    try sendMessage(allocator, fd, .{ .type = "ok", .grabber_version = grabber_version });
+    // Return the kernel-verified uid, not the (now equal) claimed one.
+    return peer_uid;
 }
 
 /// Validate the apply_rules payload, deep-copy rules+remaps so they
@@ -152,12 +259,12 @@ fn handleHello(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, msg:
 /// keeps the connection open and waits for the next message.
 fn handleApplyRules(
     allocator: std.mem.Allocator,
-    sw: *std.Io.net.Stream.Writer,
+    fd: posix.fd_t,
     msg: Inbound,
     uid: u32,
 ) !?AppliedRules {
     const rules = msg.rules orelse {
-        try sendError(allocator, sw, "bad_apply", "missing 'rules'");
+        try sendError(allocator, fd, "bad_apply", "missing 'rules'");
         return error.BadApply;
     };
     const remaps = msg.remaps orelse &[_]protocol.Remap{};
@@ -181,7 +288,7 @@ fn handleApplyRules(
         );
     }
 
-    try sendOk(allocator, sw);
+    try sendOk(allocator, fd);
 
     if (rules.len == 0 and remaps.len == 0) return null;
 
@@ -212,17 +319,74 @@ fn handleApplyRules(
     };
 }
 
-fn sendOk(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer) !void {
-    try protocol.writeMessage(&sw.interface, allocator, .{ .type = "ok" });
-    try sw.interface.flush();
+fn sendOk(allocator: std.mem.Allocator, fd: posix.fd_t) !void {
+    try sendMessage(allocator, fd, .{ .type = "ok" });
 }
 
-fn sendError(allocator: std.mem.Allocator, sw: *std.Io.net.Stream.Writer, code: []const u8, message: []const u8) !void {
+fn sendError(allocator: std.mem.Allocator, fd: posix.fd_t, code: []const u8, message: []const u8) !void {
     log.warn("error: code={s} message={s}", .{ code, message });
-    try protocol.writeMessage(&sw.interface, allocator, .{
+    try sendMessage(allocator, fd, .{
         .type = "error",
         .code = code,
         .message = message,
     });
-    try sw.interface.flush();
+}
+
+/// Effective uid of the process on the other end of a connected Unix
+/// socket, as reported by the kernel (getpeereid(2)).
+fn peerUid(fd: posix.fd_t) !u32 {
+    var euid: std.c.uid_t = 0;
+    var egid: std.c.gid_t = 0;
+    if (c.getpeereid(fd, &euid, &egid) != 0) return error.PeerUidUnavailable;
+    return @intCast(euid);
+}
+
+/// A hello may only name the user the kernel says opened the socket.
+fn uidMatches(peer_uid: u32, claimed_uid: u32) bool {
+    return peer_uid == claimed_uid;
+}
+
+test "peer uid comes from the kernel and must match hello" {
+    var fds: [2]posix.fd_t = undefined;
+    try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    const uid = try peerUid(fds[1]);
+    try std.testing.expectEqual(@as(u32, @intCast(std.c.getuid())), uid);
+    try std.testing.expect(uidMatches(uid, uid));
+    try std.testing.expect(!uidMatches(uid, uid + 1));
+    // Not a connected socket: fail closed rather than guessing a uid.
+    try std.testing.expectError(error.PeerUidUnavailable, peerUid(-1));
+}
+test "frames round-trip over a socket with timeouts set" {
+    var fds: [2]posix.fd_t = undefined;
+    try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+    try setClientTimeouts(fds[0]);
+    try setClientTimeouts(fds[1]);
+
+    try sendMessage(std.testing.allocator, fds[0], .{ .type = "ok" });
+
+    var buf: [protocol.max_frame_bytes]u8 = undefined;
+    const n = try readFrame(fds[1], &buf);
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, buf[0..n], .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("ok", parsed.value.object.get("type").?.string);
+}
+
+test "a silent peer times out instead of blocking" {
+    var fds: [2]posix.fd_t = undefined;
+    try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    // Short timeout: the peer sends nothing, so the read must report
+    // Timeout rather than block forever.
+    const tv: std.c.timeval = .{ .sec = 0, .usec = 20 * std.time.us_per_ms };
+    try std.testing.expectEqual(0, std.c.setsockopt(fds[1], std.c.SOL.SOCKET, std.c.SO.RCVTIMEO, &tv, @sizeOf(std.c.timeval)));
+
+    var buf: [16]u8 = undefined;
+    try std.testing.expectError(error.Timeout, readFrame(fds[1], &buf));
 }

@@ -379,8 +379,9 @@ const Daemon = struct {
         errdefer server.deinit(io);
 
         bound_socket_path = socket_path;
-        // Mode 0666 so any logged-in user's agent can connect. Per-uid
-        // auth lands in D5 (uid is already carried in `hello`).
+        // Mode 0666 so any logged-in user's agent can connect. The uid
+        // that decides which rules are active comes from getpeereid, not
+        // from the client's hello message (see Ipc.serve).
         chmodPath(socket_path, 0o666) catch |err| {
             log.warn("chmod {s} failed: {s}", .{ socket_path, @errorName(err) });
         };
@@ -565,7 +566,7 @@ const Daemon = struct {
             return;
         };
 
-        const result = Ipc.serve(self.allocator, self.io, conn) catch |err| blk: {
+        const result = Ipc.serve(self.allocator, conn) catch |err| blk: {
             log.warn("client session ended: {s}", .{@errorName(err)});
             break :blk Ipc.ServeResult.closed;
         };
@@ -656,6 +657,12 @@ const Daemon = struct {
             }
         }
         if (idx) |i| _ = self.subscriptions.orderedRemove(i);
+        // The layer-push target may be this socket. Forget it before the
+        // fd closes so a teardown in applyLatestRules cannot push to a
+        // dead (or reused) handle.
+        if (self.layer_ctx.stream) |s| {
+            if (s.socket.handle == sub.fd) self.layer_ctx.stream = null;
+        }
         log.info("subscription closed: uid={d} (total subs={d})", .{ sub.uid, self.subscriptions.items.len });
         self.freeSubscription(sub);
         self.applyLatestRules() catch |err| {
@@ -872,6 +879,13 @@ const Daemon = struct {
     }
 
     fn teardownSeize(self: *Daemon) void {
+        // The agent only leaves a grabber-driven mode on an explicit empty
+        // mode_change push, and a key that was held when the seize went
+        // away must not stay "held" in our aggregator — the next press of
+        // that key would be dropped as a duplicate. Both before any
+        // manager closes.
+        if (self.layer_ctx.stream != null) layerPushSink(&self.layer_ctx, "", false);
+        self.seize_ctx.state.clear();
         if (self.seize) |s| {
             s.stop();
             s.deinit();
@@ -1775,8 +1789,16 @@ fn applyTapHoldTimer(slot: *EngineSlot, action: TapHold.TimerAction) void {
                     });
                 }
             }
-            slot.timer = makeTapHoldTimer(ms, slot);
-            c.CFRunLoopAddTimer(c.CFRunLoopGetCurrent(), slot.timer, c.kCFRunLoopDefaultMode);
+            const timer = makeTapHoldTimer(ms, slot);
+            if (timer == null) {
+                // Same guard as armOneShot/armVhiddDeadline: CF can fail, and
+                // CFRunLoopAddTimer with a null timer is undefined. The hold
+                // then commits on the next key event instead of on timeout.
+                log.warn("tap-hold timer create failed (src=0x{X:0>2}) — commit waits for the next event", .{slot.engine.rule.src_usage});
+                return;
+            }
+            slot.timer = timer;
+            c.CFRunLoopAddTimer(c.CFRunLoopGetCurrent(), timer, c.kCFRunLoopDefaultMode);
         },
     }
 }
@@ -1896,15 +1918,30 @@ fn translateFRow(cx: *SeizeCtx, raw_usage16: u16, pressed: bool) void {
     }
 }
 
+/// The kernel emits keys[] array slots with usage 0xFFFFFFFF and status
+/// codes 0x00..0x03 that carry no key. They reach this callback but must
+/// not count as proof the seize is delivering.
+fn isPhantomKeyEvent(page: u32, usage: u32) bool {
+    return page == 0x07 and (usage == 0xFFFFFFFF or usage < 0x04);
+}
+
+test "phantom key events do not count as seize liveness" {
+    try std.testing.expect(isPhantomKeyEvent(0x07, 0xFFFFFFFF));
+    try std.testing.expect(isPhantomKeyEvent(0x07, 0x00));
+    try std.testing.expect(!isPhantomKeyEvent(0x07, 0x39));
+    try std.testing.expect(!isPhantomKeyEvent(0x0C, 0xE9));
+}
+
 fn seizeInputCallback(ctx: ?*anyopaque, ev: HidSeize.Event) void {
     const cx: *SeizeCtx = @ptrCast(@alignCast(ctx orelse return));
 
-    // First event since this (re)seize: the seize is confirmed delivering.
-    // One info line per seize (not per keystroke), so a dead seize is
-    // obvious in the log — a `seized device entry_id=…` with no following
-    // `seize live` line means events never flowed. Also clears the
-    // post-wake verifier's retry loop.
-    if (!cx.input_seen) {
+    // First real key event since this (re)seize: the seize is confirmed
+    // delivering. One info line per seize (not per keystroke), so a dead
+    // seize is obvious in the log — a `seized device entry_id=…` with no
+    // following `seize live` line means events never flowed. Also clears
+    // the post-wake verifier's retry loop. Phantom array-slot events are
+    // skipped so an idle keyboard cannot look live.
+    if (!cx.input_seen and !isPhantomKeyEvent(ev.usage_page, ev.usage)) {
         cx.input_seen = true;
         log.info("seize live: first input received (page=0x{X:0>2} usage=0x{X:0>4})", .{ ev.usage_page, ev.usage });
     }
@@ -2596,4 +2633,11 @@ test "dispatcher: replayed prefix still participates in a pending permissive hol
     _ = h.key(&slots, 0, 0x04, false);
     _ = h.key(&slots, 0, 0x39, false);
     for (capture.events[0..capture.len]) |event| try t.expect(event.usage != 0x29);
+}
+
+// Force analysis of Ipc.zig so its unit tests are collected by the grabber
+// test build; its only other reference, handleListener, is never analyzed
+// from a test.
+test {
+    _ = @import("Ipc.zig");
 }

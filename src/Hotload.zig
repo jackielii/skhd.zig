@@ -247,17 +247,22 @@ test "hotload file watching" {
     // Reset test state
     test_reload_count = 0;
 
-    // Create a test file with absolute path. Use std.process.currentPath
-    // because std.Io.Dir.cwd() returns a Dir handle whose `handle` field is
-    // the AT.FDCWD pseudo-fd on POSIX — fcntl(AT.FDCWD, F.GETPATH) (which
-    // backs Dir.realPath on macOS) fails with EBADF.
+    // Unique directory per run: this test is compiled into more than one test
+    // binary (main.zig and tests.zig both reach it through skhd.zig), and
+    // `zig build test` runs those binaries concurrently. A fixed file name in
+    // the invocation cwd let two processes write and delete the same path.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // FSEvents needs an absolute path, and tmp.dir is a real open directory fd
+    // (unlike cwd, whose AT.FDCWD pseudo-fd makes Dir.realPath fail with
+    // EBADF on macOS).
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const cwd_len = try std.process.currentPath(std.testing.io, &path_buf);
-    const cwd_path = path_buf[0..cwd_len];
-    const test_file = try std.fmt.allocPrint(allocator, "{s}/test_hotload_file.txt", .{cwd_path});
+    const dir_len = try tmp.dir.realPath(testing.io, &path_buf);
+    const test_file = try std.fmt.allocPrint(allocator, "{s}/test_hotload_file.txt", .{path_buf[0..dir_len]});
     defer allocator.free(test_file);
 
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = "test_hotload_file.txt", .data = "Initial content\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "test_hotload_file.txt", .data = "Initial content\n" });
 
     // Create hotloader
     const hotloader = try create(allocator, std.testing.io, testCallback);
@@ -271,6 +276,7 @@ test "hotload file watching" {
 
     // Create a timer to modify the file and stop the run loop
     const TimerContext = struct {
+        dir: std.Io.Dir,
         count: u32 = 0,
 
         fn timerCallback(timer: c.CFRunLoopTimerRef, info: ?*anyopaque) callconv(.c) void {
@@ -286,7 +292,7 @@ test "hotload file watching" {
             ) catch return;
             defer std.heap.c_allocator.free(new_content);
 
-            std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = "test_hotload_file.txt", .data = new_content }) catch return;
+            self.dir.writeFile(std.testing.io, .{ .sub_path = "test_hotload_file.txt", .data = new_content }) catch return;
 
             if (self.count >= 3) {
                 // Stop after 3 modifications
@@ -295,7 +301,7 @@ test "hotload file watching" {
         }
     };
 
-    var timer_ctx = TimerContext{};
+    var timer_ctx = TimerContext{ .dir = tmp.dir };
     var timer_context = c.CFRunLoopTimerContext{
         .version = 0,
         .info = @ptrCast(&timer_ctx),
@@ -320,8 +326,7 @@ test "hotload file watching" {
     // Run the event loop for a limited time
     _ = c.CFRunLoopRunInMode(c.kCFRunLoopDefaultMode, 3.0, 0); // Run for max 3 seconds
 
-    // Clean up test file before checking
-    std.Io.Dir.cwd().deleteFile(std.testing.io, "test_hotload_file.txt") catch {};
+    // tmp.cleanup() removes the directory and the file on every exit path.
 
     // Verify we got at least 2 file change events (sometimes FSEvents coalesces)
     try testing.expect(test_reload_count >= 2);

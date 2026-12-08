@@ -113,12 +113,39 @@ test "frame round-trip" {
     try std.testing.expectEqualStrings("hello world", read_buf[0..n]);
 }
 
+test "readFrame rejects a body above max_frame_bytes" {
+    var prefix: [4]u8 = undefined;
+    std.mem.writeInt(u32, &prefix, @intCast(max_frame_bytes + 1), .big);
+    var r = std.Io.Reader.fixed(&prefix);
+    var read_buf: [64]u8 = undefined;
+    try std.testing.expectError(error.FrameTooLarge, readFrame(&r, &read_buf));
+}
+
+test "readFrame rejects a body larger than the destination buffer" {
+    // Under the protocol cap, over the caller's buffer.
+    var prefix: [4]u8 = undefined;
+    std.mem.writeInt(u32, &prefix, 16, .big);
+    var r = std.Io.Reader.fixed(&prefix);
+    var read_buf: [8]u8 = undefined;
+    try std.testing.expectError(error.BufferTooSmall, readFrame(&r, &read_buf));
+}
+
+test "readFrame reports EndOfStream on a truncated body" {
+    // Header promises 8 bytes, stream carries 3.
+    var data: [7]u8 = undefined;
+    std.mem.writeInt(u32, data[0..4], 8, .big);
+    @memcpy(data[4..7], "abc");
+    var r = std.Io.Reader.fixed(&data);
+    var read_buf: [16]u8 = undefined;
+    try std.testing.expectError(error.EndOfStream, readFrame(&r, &read_buf));
+}
+
 test "writeMessage produces parseable JSON" {
     var pipe_buf: [256]u8 = undefined;
     var w = std.Io.Writer.fixed(&pipe_buf);
 
     try writeMessage(&w, std.testing.allocator, .{
-        .@"type" = "hello",
+        .type = "hello",
         .uid = @as(u32, 501),
         .version = protocol_version,
     });

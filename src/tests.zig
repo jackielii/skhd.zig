@@ -319,7 +319,8 @@ test "Config reload memory leak test" {
 
     // Create temporary config files
     const test_id = std.testing.random_seed;
-    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_reload_{d}.skhdrc", .{test_id});
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_reload_{d}_{d}.skhdrc", .{ test_id, pid });
     defer allocator.free(config_path);
 
     // Write initial config
@@ -409,7 +410,8 @@ test "Config reload preserves current mode" {
 
     // Create temporary config file
     const test_id = std.testing.random_seed;
-    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_mode_{d}.skhdrc", .{test_id});
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_mode_{d}_{d}.skhdrc", .{ test_id, pid });
     defer allocator.free(config_path);
 
     // Write config with modes
@@ -582,7 +584,8 @@ test "Hot reload enable/disable" {
 
     // Create temporary config file
     const test_id = std.testing.random_seed;
-    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_hotload_{d}.skhdrc", .{test_id});
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_hotload_{d}_{d}.skhdrc", .{ test_id, pid });
     defer allocator.free(config_path);
 
     // Write initial config
@@ -621,7 +624,10 @@ test "modifier matching - general modifiers match specific ones" {
     const allocator = std.testing.allocator;
 
     // Create test config
-    const config_path = "/tmp/skhd_test_modifier_matching.txt";
+    const test_id = std.testing.random_seed;
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_modifier_matching_{d}_{d}.txt", .{ test_id, pid });
+    defer allocator.free(config_path);
     {
         const config =
             \\# Test modifier matching
@@ -691,7 +697,10 @@ test "keyboard lalt should match config alt" {
     const allocator = std.testing.allocator;
 
     // Create test config with just "alt - a"
-    const config_path = "/tmp/skhd_test_lalt_matches_alt.txt";
+    const test_id = std.testing.random_seed;
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_lalt_matches_alt_{d}_{d}.txt", .{ test_id, pid });
+    defer allocator.free(config_path);
     {
         const config = "alt - a : echo \"alt - a pressed\"";
         try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = config_path, .data = config });
@@ -1340,9 +1349,11 @@ test "Unbound action - mixed with process lists" {
     while (it.next()) |entry| {
         const hotkey = entry.key_ptr.*;
         if (hotkey.chords[0].key == 0x31) { // space key
-            if (hotkey.find_command_for_process("*")) |cmd| {
-                try testing.expect(cmd == .unbound);
-            }
+            // Assert instead of skipping: a wildcard miss here means the
+            // unbound `~` route silently regressed, and an if-with-no-else
+            // would report success for it.
+            const cmd = hotkey.find_command_for_process("*").?;
+            try testing.expect(cmd == .unbound);
         } else if (hotkey.chords[0].key == 0x30) { // tab key
             // Check terminal is unbound
             if (hotkey.find_command_for_process("terminal")) |cmd| {

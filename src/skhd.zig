@@ -1992,6 +1992,88 @@ test "reload resizes the sequence prefix buffer to the new max_chords" {
     try std.testing.expectEqual(@as(usize, 0), skhd.sequence_prefix_len);
 }
 
+test "a failed reload keeps the current mappings" {
+    const allocator = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // PID-qualified like the tests above: several test binaries run
+    // concurrently with the same --seed.
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_reload_failed_{d}_{d}.skhdrc", .{ std.testing.random_seed, pid });
+    defer allocator.free(config_path);
+
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = "cmd - a ~" });
+    defer std.Io.Dir.deleteFileAbsolute(io, config_path) catch {};
+
+    var skhd = try Skhd.init(allocator, io, config_path, false, false);
+    defer skhd.deinit();
+
+    const hotkeys_before = skhd.mappings.mode_map.getPtr("default").?.hotkey_map.count();
+    const modes_before = skhd.mappings.mode_map.count();
+    try std.testing.expectEqual(@as(usize, 1), hotkeys_before);
+
+    // A reload that cannot read the config file — the window an editor that
+    // saves by writing a temp file and renaming leaves open — must leave the
+    // running config alone. A syntactically invalid config exercises the same
+    // all-or-nothing contract, but reloadConfig logs every parse error with
+    // log.err, and the test runner fails any test that logs at err level, so
+    // this is the failure path a test can actually observe.
+    try std.Io.Dir.deleteFileAbsolute(io, config_path);
+
+    try std.testing.expectError(error.FileNotFound, skhd.reloadConfig());
+
+    // A failed reload is all-or-nothing: the daemon keeps the config it
+    // was running with, and the pending-sequence buffer still matches it.
+    try std.testing.expectEqual(hotkeys_before, skhd.mappings.mode_map.getPtr("default").?.hotkey_map.count());
+    try std.testing.expectEqual(modes_before, skhd.mappings.mode_map.count());
+    try std.testing.expectEqual(skhd.mappings.max_chords, skhd.sequence_prefix.len);
+    try std.testing.expectEqualStrings("default", skhd.current_mode.?.name);
+}
+
+test "reload cancels a pending sequence prefix" {
+    const allocator = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const pid = std.c.getpid();
+    const config_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_test_reload_sequence_{d}_{d}.skhdrc", .{ std.testing.random_seed, pid });
+    defer allocator.free(config_path);
+
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = "cmd - k, cmd - c ~" });
+    defer std.Io.Dir.deleteFileAbsolute(io, config_path) catch {};
+
+    var skhd = try Skhd.init(allocator, io, config_path, false, false);
+    defer skhd.deinit();
+
+    const mock_event: c.CGEventRef = @ptrFromInt(0x1234);
+    const cmd_k = Hotkey.KeyPress{ .key = c.kVK_ANSI_K, .flags = .{ .cmd = true } };
+    const cmd_c = Hotkey.KeyPress{ .key = c.kVK_ANSI_C, .flags = .{ .cmd = true } };
+
+    // First chord of the two-chord sequence: pending, armed timer.
+    try std.testing.expectEqual(HotkeyResult.consumed, try skhd.processHotkey(&cmd_k, mock_event, "test"));
+    try std.testing.expectEqual(@as(usize, 1), skhd.sequence_prefix_len);
+    try std.testing.expect(skhd.sequence_timer != null);
+
+    // The pending prefix holds Hotkey pointers into the *old* mappings, so
+    // reloadConfig must cancel it before swapping them. If it didn't, the
+    // timer would fire — or a second chord would match — against freed
+    // mappings.
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = "cmd - a ~" });
+    try skhd.reloadConfig();
+
+    try std.testing.expectEqual(@as(usize, 0), skhd.sequence_prefix_len);
+    try std.testing.expectEqual(@as(usize, 0), skhd.sequence_process_len);
+    try std.testing.expect(skhd.sequence_deferred == null);
+    try std.testing.expect(skhd.sequence_timer == null);
+
+    // The second chord no longer completes anything.
+    try std.testing.expectEqual(HotkeyResult.not_found, try skhd.processHotkey(&cmd_c, mock_event, "test"));
+    try std.testing.expectEqual(@as(usize, 0), skhd.sequence_prefix_len);
+}
+
 test "processHotkey respects passthrough in capture mode" {
     const alloc = std.testing.allocator;
 

@@ -180,6 +180,10 @@ pub fn parseWithPath(self: *Parser, mappings: *Mappings, content: []const u8, fi
     self.content = content;
     self.tokenizer = try Tokenizer.init(content);
     self.current_file_path = file_path;
+    // A Parser instance is reused across parses and across nested
+    // `.load` parses, so a lexical error from earlier content must not
+    // fail this one.
+    self.tokenizer_error = null;
 
     // Create default mode if it doesn't exist
     if (!mappings.mode_map.contains("default")) {
@@ -1856,6 +1860,24 @@ test "Parse" {
 
     // Verify the hotkey was created
     try std.testing.expect(mappings.mode_map.get("default").?.hotkey_map.count() == 1);
+}
+
+test "a tokenizer error does not leak into the next parse" {
+    const alloc = std.testing.allocator;
+    var parser = try Parser.init(alloc, std.testing.io);
+    defer parser.deinit();
+
+    var mappings = try Mappings.init(alloc, std.testing.io);
+    defer mappings.deinit();
+
+    // ':' with nothing after it records a tokenizer error.
+    try std.testing.expectError(error.ParseErrorOccurred, parser.parse(&mappings, "cmd - a :"));
+
+    // The same instance must parse fresh content without that stale error.
+    var fresh = try Mappings.init(alloc, std.testing.io);
+    defer fresh.deinit();
+    try parser.parse(&fresh, "cmd - b : echo ok");
+    try std.testing.expectEqual(@as(usize, 1), fresh.mode_map.get("default").?.hotkey_map.count());
 }
 
 test "Parse mode decl" {

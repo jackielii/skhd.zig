@@ -200,9 +200,13 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Write PID file
-    try service.writePidFile(gpa, io);
-    defer service.removePidFile(gpa, io);
+    // Write PID file. Only the daemon owns it: a foreground `-V` run used to
+    // overwrite the running agent's PID file, so `--reload` then signaled the
+    // foreground process (which ignores nothing but isn't the daemon).
+    if (!verbose) {
+        try service.writePidFile(gpa, io);
+    }
+    defer if (!verbose) service.removePidFile(gpa, io);
 
     // Capture stderr to ~/Library/Logs/skhd.log when launched as a daemon
     // (SMAppService wires stderr to /dev/null). Skipped for `-V` so verbose

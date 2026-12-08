@@ -268,7 +268,7 @@ The service will:
 - `--restart-service` - Restart service
 - `--stop-service` - Stop service
 - `--status` - Combined health: agent PID, event tap, grabber, dext, TCC
-- PID file management (`/tmp/skhd_$USER.pid`)
+- PID file management (`~/Library/Caches/com.jackielii.skhd/skhd.pid`)
 - Service logging (`~/Library/Logs/skhd.log`)
 
 ### System Grabber (caps_lock-class tap-hold, opt-in)

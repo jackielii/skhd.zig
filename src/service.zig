@@ -298,29 +298,45 @@ fn runTccutilReset(allocator: std.mem.Allocator, io: std.Io, service: []const u8
     return true;
 }
 
+/// PID file path. Deliberately NOT /tmp/skhd_<user>.pid: /tmp is
+/// world-writable, so another local user could pre-create that name as a
+/// symlink and the daemon would then clobber an arbitrary file through it
+/// (and USER is spoofable, so two users can collide). The caches dir lives
+/// under $HOME, which only this user can write, and is the same path for a
+/// terminal and for the launchd agent — so `--reload` still finds the
+/// running daemon.
+fn pidFilePath(allocator: std.mem.Allocator) ![]const u8 {
+    const home = @import("utils.zig").getenv("HOME") orelse return error.NoHomeDirectory;
+    return std.fmt.allocPrint(allocator, "{s}/Library/Caches/" ++ BUNDLE_ID ++ "/skhd.pid", .{home});
+}
+
 /// PID file management
 pub fn writePidFile(allocator: std.mem.Allocator, io: std.Io) !void {
-    const username = @import("utils.zig").getenv("USER") orelse "unknown";
-    const pid_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_{s}.pid", .{username});
+    const pid_path = try pidFilePath(allocator);
     defer allocator.free(pid_path);
 
     const pid = @as(i32, @intCast(getpid()));
     const pid_str = try std.fmt.allocPrint(allocator, "{d}\n", .{pid});
     defer allocator.free(pid_str);
 
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = pid_path, .data = pid_str });
+    const dir_path = std.fs.path.dirname(pid_path) orelse return error.NoHomeDirectory;
+    try std.Io.Dir.cwd().createDirPath(io, dir_path);
+
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = pid_path,
+        .data = pid_str,
+        .flags = .{ .permissions = .fromMode(0o600) },
+    });
 }
 
 pub fn removePidFile(allocator: std.mem.Allocator, io: std.Io) void {
-    const username = @import("utils.zig").getenv("USER") orelse "unknown";
-    const pid_path = std.fmt.allocPrint(allocator, "/tmp/skhd_{s}.pid", .{username}) catch return;
+    const pid_path = pidFilePath(allocator) catch return;
     defer allocator.free(pid_path);
     std.Io.Dir.deleteFileAbsolute(io, pid_path) catch {};
 }
 
 pub fn readPidFile(allocator: std.mem.Allocator, io: std.Io) !?i32 {
-    const username = @import("utils.zig").getenv("USER") orelse "unknown";
-    const pid_path = try std.fmt.allocPrint(allocator, "/tmp/skhd_{s}.pid", .{username});
+    const pid_path = try pidFilePath(allocator);
     defer allocator.free(pid_path);
 
     var content_buf: [256]u8 = undefined;
@@ -330,6 +346,15 @@ pub fn readPidFile(allocator: std.mem.Allocator, io: std.Io) !?i32 {
     };
     const trimmed = std.mem.trim(u8, slice, " \n\r\t");
     return std.fmt.parseInt(i32, trimmed, 10) catch null;
+}
+
+test "pidFilePath: per-user caches dir, not world-writable /tmp" {
+    const allocator = std.testing.allocator;
+    if (@import("utils.zig").getenv("HOME") == null) return error.SkipZigTest;
+    const path = try pidFilePath(allocator);
+    defer allocator.free(path);
+    try std.testing.expect(std.mem.endsWith(u8, path, "/Library/Caches/" ++ BUNDLE_ID ++ "/skhd.pid"));
+    try std.testing.expect(!std.mem.startsWith(u8, path, "/tmp/"));
 }
 
 /// Check if a process with given PID is running

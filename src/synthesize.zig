@@ -63,6 +63,13 @@ pub fn synthesizeText(allocator: std.mem.Allocator, io: std.Io, text: []const u8
         c.kCFStringEncodingUTF8,
         0,
     );
+    // NULL for bytes that are not valid UTF-8, which argv can carry.
+    if (text_ref == null) {
+        // Diagnostics are the point of this path, but error-scoped logs fail
+        // the test that exercises it — same guard as the parse error above.
+        if (!builtin.is_test) log.err("Text is not valid UTF-8", .{});
+        return error.InvalidUTF8Text;
+    }
     defer c.CFRelease(text_ref);
 
     const text_length = c.CFStringGetLength(text_ref);
@@ -158,4 +165,15 @@ test "synthesizeKey accepts valid keyspecs" {
     try synthesizeKey(allocator, io, "cmd - space");
     try synthesizeKey(allocator, io, "f19");
     try synthesizeKey(allocator, io, "0x0C");
+}
+
+test "synthesizeText rejects non-UTF8 bytes instead of a null CFString" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // 0xFF is never valid UTF-8, so CFStringCreateWithBytes returns NULL.
+    try testing.expectError(error.InvalidUTF8Text, synthesizeText(allocator, io, "\xFF"));
 }

@@ -402,7 +402,7 @@ fn logSeizedEntryIds(self: *Self, set: ?*anyopaque, count: usize) void {
     }
 }
 
-/// Set HIDKeyboardCapsLockDelayOverride=0 on every event-system
+/// Set CapsLockDelayOverride=0 on every event-system
 /// service. Disables Apple's firmware-level "hold caps_lock for ~150ms
 /// to toggle" behavior — without this the toggle still fires through
 /// a side channel that IOHIDManager seize doesn't capture, so
@@ -453,7 +453,7 @@ fn disableCapsLockDelayOnMatches(self: *Self, matches: []const Match) void {
         const ok = c.IOHIDServiceClientSetProperty(svc, delay_key, zero_cf);
         if (ok != 0) applied += 1;
     }
-    log.info("HIDKeyboardCapsLockDelayOverride=0 applied to {d}/{d} service(s)", .{ applied, total });
+    log.info("CapsLockDelayOverride=0 applied to {d}/{d} service(s)", .{ applied, total });
 }
 
 pub fn stop(self: *Self) void {

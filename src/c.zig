@@ -734,7 +734,7 @@ pub const kIOHIDVendorIDKey: [*:0]const u8 = "VendorID";
 pub const kIOHIDProductIDKey: [*:0]const u8 = "ProductID";
 pub const kIOHIDPrimaryUsagePageKey: [*:0]const u8 = "PrimaryUsagePage";
 pub const kIOHIDPrimaryUsageKey: [*:0]const u8 = "PrimaryUsage";
-pub const kIOHIDKeyboardCapsLockDelayOverrideKey: [*:0]const u8 = "HIDKeyboardCapsLockDelayOverride";
+pub const kIOHIDKeyboardCapsLockDelayOverrideKey: [*:0]const u8 = "CapsLockDelayOverride";
 
 pub const kHIDPage_GenericDesktop: i32 = 0x01;
 pub const kHIDUsage_GD_Keyboard: i32 = 0x06;

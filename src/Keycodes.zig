@@ -143,8 +143,13 @@ pub const literal_keycode_str = [_][]const u8{
     // zig fmt: on
 };
 
-pub const KEY_HAS_IMPLICIT_FN_MOD = 4;
-pub const KEY_HAS_IMPLICIT_NX_MOD = 35;
+// Indices into literal_keycode_str. Parser treats (KEY_HAS_IMPLICIT_FN_MOD,
+// KEY_HAS_IMPLICIT_NX_MOD) as the Fn block, so the first bound is the index
+// *before* the block ("backtick") and the second is its first item
+// ("sound_up"). Off by one here silently drops the modifier from the
+// boundary literals ("backtick", "f20").
+pub const KEY_HAS_IMPLICIT_FN_MOD = 5;
+pub const KEY_HAS_IMPLICIT_NX_MOD = 36;
 pub const KEY_FIRST_MOUSE = 48;
 
 /// Synthetic keycode base for mouse buttons. Keyboard kVK_* values

@@ -169,7 +169,7 @@ pub const kIOHIDTransportKey: [*:0]const u8 = "Transport";
 /// caps_lock acts like any other key under our seize. Same trick
 /// Karabiner-Elements uses to suppress caps_lock-on-hold on built-in
 /// MacBook keyboards.
-pub const kIOHIDKeyboardCapsLockDelayOverrideKey: [*:0]const u8 = "HIDKeyboardCapsLockDelayOverride";
+pub const kIOHIDKeyboardCapsLockDelayOverrideKey: [*:0]const u8 = "CapsLockDelayOverride";
 
 // HID usage pages / usages relevant to seize matching.
 pub const kHIDPage_GenericDesktop: i32 = 0x01;
@@ -191,7 +191,7 @@ pub extern fn IOHIDDeviceSetProperty(device: IOHIDDeviceRef, key: CFStringRef, p
 // IOKit.framework but live in the private header
 // <IOKit/hidsystem/IOHIDEventSystemClient.h>. Karabiner-Elements uses
 // them — without this path the standard `IOHIDDeviceSetProperty(...,
-// HIDKeyboardCapsLockDelayOverride, 0)` returns success but the
+// CapsLockDelayOverride, 0)` returns success but the
 // property doesn't persist (firmware caps_lock toggle keeps firing).
 pub const IOHIDEventSystemClientRef = ?*anyopaque;
 pub const IOHIDServiceClientRef = ?*anyopaque;

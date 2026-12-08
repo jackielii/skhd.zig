@@ -1106,7 +1106,9 @@ inline fn handleHotkeyResult(self: *Skhd, result: HotkeyResult, event: c.CGEvent
         .not_found => {
             // Check if current mode has capture enabled
             if (self.current_mode) |mode| {
-                if (mode.capture) {
+                // Capture swallows keys only. An unbound mouse click still
+                // belongs to the app under the cursor, so pass it through.
+                if (mode.capture and !Keycodes.isMouseButton(eventkey.key)) {
                     // Mode has capture enabled, consume all unmatched keypresses
                     try self.logKeyPress("Capture mode consuming unmatched key: {s}, process name: {s}", eventkey, .{process_name});
                     return @ptrFromInt(0);
@@ -1379,6 +1381,9 @@ fn postMediaKeyPress(key_code: u32, key_down: bool) !void {
     if (ev != null) {
         const cg_event = nsEventToCGEvent(ev);
         if (cg_event != null) {
+            // Mark as self-generated so handleKeyDown re-entry skips it;
+            // kCGHIDEventTap feeds straight back into our tap.
+            c.CGEventSetIntegerValueField(cg_event, c.kCGEventSourceUserData, SKHD_EVENT_MARKER);
             c.CGEventPost(c.kCGHIDEventTap, cg_event);
         }
     }
@@ -2041,6 +2046,32 @@ test "processHotkey respects passthrough in capture mode" {
         const result = try skhd.processHotkey(&keypress, mock_event, "test");
         try std.testing.expectEqual(HotkeyResult.not_found, result);
     }
+}
+
+test "capture mode passes unbound mouse clicks through" {
+    const alloc = std.testing.allocator;
+
+    const config =
+        \\:: capture @
+        \\capture < cmd - a : echo bound
+    ;
+
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var skhd = try createTestSkhdFromConfig(alloc, io, config);
+    defer skhd.deinit();
+
+    skhd.current_mode = skhd.mappings.mode_map.getPtr("capture");
+    const mock_event: c.CGEventRef = @ptrFromInt(0x1234);
+
+    // An unbound click still belongs to the app under the cursor.
+    const click = Hotkey.KeyPress{ .key = Keycodes.mouseButtonCode(1), .flags = ModifierFlag{} };
+    try std.testing.expectEqual(mock_event, try skhd.handleHotkeyResult(.not_found, mock_event, click, "test"));
+
+    // Capture semantics for keys are unchanged: unbound keys are swallowed.
+    const unbound_key = Hotkey.KeyPress{ .key = 0x02, .flags = ModifierFlag{ .cmd = true } };
+    try std.testing.expectEqual(@as(c.CGEventRef, @ptrFromInt(0)), try skhd.handleHotkeyResult(.not_found, mock_event, unbound_key, "test"));
 }
 
 test "processHotkey: mode activation honors -> passthrough (#71)" {

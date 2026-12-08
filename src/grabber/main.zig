@@ -2020,7 +2020,7 @@ fn seizeInputCallback(ctx: ?*anyopaque, ev: HidSeize.Event) void {
     const any_consumed = feedTapHoldSlots(cx, taphold_event, ev.device);
 
     // Apple firmware caps_lock neutralization. The proper fix
-    // (HIDKeyboardCapsLockDelayOverride=0 via IOHIDServiceClient or
+    // (CapsLockDelayOverride=0 via IOHIDServiceClient or
     // IOHIDSetModifierLockState) is gated on a real Apple Developer
     // ID signature — both fail silently on self-signed binaries.
     // Fallback: read the OS-level caps_lock state via the still-open

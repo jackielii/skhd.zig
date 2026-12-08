@@ -206,7 +206,7 @@ pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
                 // The command must start on the same line. Skipping
                 // newlines here swallowed the next config line as the
                 // command of a rule that had none.
-                _ = self.acceptRun(" \t");
+                _ = self.acceptRun(" \t\r");
                 token.line = self.line;
                 token.cursor = self.cursor;
                 token.type = .Token_Command;
@@ -328,13 +328,15 @@ fn acceptCommand(self: *Tokenizer) []const u8 {
     while (self.peekRune()) |r| {
         self.moveOver(r);
         if (r[0] == '\\') {
+            // Line continuation; accept CRLF as well as LF.
+            _ = self.accept("\r");
             _ = self.accept("\n");
         }
         if (self.accept("\n") != null) {
             break;
         }
     }
-    return std.mem.trimEnd(u8, self.buffer[start..self.pos], "\n");
+    return std.mem.trimEnd(u8, self.buffer[start..self.pos], "\r\n");
 }
 
 fn acceptString(self: *Tokenizer) TokenizeError![]const u8 {
@@ -372,7 +374,7 @@ fn acceptString(self: *Tokenizer) TokenizeError![]const u8 {
 }
 
 fn skipWhitespace(self: *Tokenizer) void {
-    _ = self.acceptRun(" \t\n");
+    _ = self.acceptRun(" \t\r\n");
 }
 
 fn resolveIdentifierType(token: Token) TokenType {
@@ -781,4 +783,25 @@ test "semicolon with no mode name on the same line is an error" {
 test "unterminated string is an error" {
     var tokenizer = try init("\"unclosed");
     try std.testing.expectError(error.UnterminatedString, tokenizer.get_token());
+}
+
+test "CRLF config does not leak CR into commands" {
+    var tokenizer = try init("cmd - h : echo hi\r\ncmd - j : echo bye\r\n");
+
+    const expected = [_]struct { type: TokenType, text: []const u8 }{
+        .{ .type = .Token_Modifier, .text = "cmd" },
+        .{ .type = .Token_Dash, .text = "-" },
+        .{ .type = .Token_Key, .text = "h" },
+        .{ .type = .Token_Command, .text = "echo hi" },
+        .{ .type = .Token_Modifier, .text = "cmd" },
+        .{ .type = .Token_Dash, .text = "-" },
+        .{ .type = .Token_Key, .text = "j" },
+        .{ .type = .Token_Command, .text = "echo bye" },
+    };
+    for (expected) |e| {
+        const tok = (try tokenizer.get_token()).?;
+        try std.testing.expectEqual(e.type, tok.type);
+        try std.testing.expectEqualStrings(e.text, tok.text);
+    }
+    try std.testing.expect(try tokenizer.get_token() == null);
 }

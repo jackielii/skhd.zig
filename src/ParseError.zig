@@ -55,29 +55,3 @@ pub const ParseError = struct {
         };
     }
 };
-
-pub const ParseErrorContext = struct {
-    allocator: std.mem.Allocator,
-    errors: std.ArrayList(ParseError),
-
-    pub fn init(allocator: std.mem.Allocator) ParseErrorContext {
-        return ParseErrorContext{
-            .allocator = allocator,
-            .errors = std.ArrayList(ParseError).init(allocator),
-        };
-    }
-
-    pub fn deinit(self: *ParseErrorContext) void {
-        self.errors.deinit();
-    }
-
-    pub fn addError(self: *ParseErrorContext, err: ParseError) !void {
-        try self.errors.append(err);
-    }
-
-    pub fn printErrors(self: *ParseErrorContext, writer: anytype) !void {
-        for (self.errors.items) |err| {
-            try writer.print("{}\n", .{err});
-        }
-    }
-};

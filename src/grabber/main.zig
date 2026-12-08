@@ -1789,8 +1789,16 @@ fn applyTapHoldTimer(slot: *EngineSlot, action: TapHold.TimerAction) void {
                     });
                 }
             }
-            slot.timer = makeTapHoldTimer(ms, slot);
-            c.CFRunLoopAddTimer(c.CFRunLoopGetCurrent(), slot.timer, c.kCFRunLoopDefaultMode);
+            const timer = makeTapHoldTimer(ms, slot);
+            if (timer == null) {
+                // Same guard as armOneShot/armVhiddDeadline: CF can fail, and
+                // CFRunLoopAddTimer with a null timer is undefined. The hold
+                // then commits on the next key event instead of on timeout.
+                log.warn("tap-hold timer create failed (src=0x{X:0>2}) — commit waits for the next event", .{slot.engine.rule.src_usage});
+                return;
+            }
+            slot.timer = timer;
+            c.CFRunLoopAddTimer(c.CFRunLoopGetCurrent(), timer, c.kCFRunLoopDefaultMode);
         },
     }
 }

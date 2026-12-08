@@ -566,7 +566,7 @@ const Daemon = struct {
             return;
         };
 
-        const result = Ipc.serve(self.allocator, self.io, conn) catch |err| blk: {
+        const result = Ipc.serve(self.allocator, conn) catch |err| blk: {
             log.warn("client session ended: {s}", .{@errorName(err)});
             break :blk Ipc.ServeResult.closed;
         };

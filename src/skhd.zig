@@ -1381,6 +1381,9 @@ fn postMediaKeyPress(key_code: u32, key_down: bool) !void {
     if (ev != null) {
         const cg_event = nsEventToCGEvent(ev);
         if (cg_event != null) {
+            // Mark as self-generated so handleKeyDown re-entry skips it;
+            // kCGHIDEventTap feeds straight back into our tap.
+            c.CGEventSetIntegerValueField(cg_event, c.kCGEventSourceUserData, SKHD_EVENT_MARKER);
             c.CGEventPost(c.kCGHIDEventTap, cg_event);
         }
     }

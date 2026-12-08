@@ -353,12 +353,32 @@ fn plistProgramPath(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
     return service.resolveStableExePath(allocator, io, real);
 }
 
-/// Re-render the installed LaunchDaemon plist when its ProgramArguments no
-/// longer match this install's program path. A plist written by an older
-/// version bakes a versioned Cellar path that `brew cleanup` later deletes,
-/// so "plist exists" is not the same as "plist is usable". Callers use this
-/// instead of trusting mere existence. Rewriting /Library/LaunchDaemons
-/// needs root; as a normal user this only reports what to run.
+/// True only when the installed plist still bakes a versioned Homebrew
+/// Cellar path — the shape `brew cleanup` deletes — and does not already
+/// point at `program_path`. Any other mismatch is left alone: `program_path`
+/// comes from the *running* skhd, so refreshing on it would let a dev
+/// checkout (zig-out/bin) rewrite the root LaunchDaemon and replace a
+/// working install.
+fn plistNeedsRefresh(installed: []const u8, program_path: []const u8) bool {
+    if (std.mem.indexOf(u8, installed, "/Cellar/") == null) return false;
+    return std.mem.indexOf(u8, installed, program_path) == null;
+}
+
+test "plistNeedsRefresh: only stale Cellar plists are refreshed" {
+    const dev = "/Users/dev/repo/zig-out/bin/skhd-grabber";
+    const stable = "/opt/homebrew/opt/skhd-zig/skhd.app/Contents/MacOS/skhd-grabber";
+    const cellar = "/opt/homebrew/Cellar/skhd-zig/0.2.5/skhd.app/Contents/MacOS/skhd-grabber";
+
+    try std.testing.expect(plistNeedsRefresh("<string>" ++ cellar ++ "</string>", stable));
+    try std.testing.expect(!plistNeedsRefresh("<string>" ++ stable ++ "</string>", stable));
+    try std.testing.expect(!plistNeedsRefresh("<string>" ++ stable ++ "</string>", dev));
+}
+/// Re-render the installed LaunchDaemon plist when it still bakes a
+/// versioned Cellar path. A plist written by an older version points into a
+/// Cellar dir that `brew cleanup` later deletes, so "plist exists" is not
+/// the same as "plist is usable"; see plistNeedsRefresh for why no other
+/// mismatch is touched. Rewriting /Library/LaunchDaemons needs root; as a
+/// normal user this only reports what to run.
 pub fn refreshInstalledGrabberPlist(allocator: std.mem.Allocator, io: std.Io) !void {
     if (!fileExists(io, grabber_plist_path)) return;
 
@@ -367,7 +387,7 @@ pub fn refreshInstalledGrabberPlist(allocator: std.mem.Allocator, io: std.Io) !v
 
     const installed = std.Io.Dir.cwd().readFileAlloc(io, grabber_plist_path, allocator, .limited(64 * 1024)) catch return;
     defer allocator.free(installed);
-    if (std.mem.indexOf(u8, installed, program_path) != null) return;
+    if (!plistNeedsRefresh(installed, program_path)) return;
 
     if (c.geteuid() != 0) {
         std.debug.print(

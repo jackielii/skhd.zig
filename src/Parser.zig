@@ -3354,6 +3354,45 @@ test "alias - key alias inherits kind from referenced alias" {
     try std.testing.expectEqual(@as(u32, 0x32), hk.chords[0].key);
 }
 
+test "literal keycodes - implicit modifier ranges exclude backtick and f20" {
+    const alloc = std.testing.allocator;
+    var parser = try Parser.init(alloc, std.testing.io);
+    defer parser.deinit();
+    var mappings = try Mappings.init(alloc, std.testing.io);
+    defer mappings.deinit();
+
+    try parser.parse(&mappings,
+        \\ctrl - backtick : echo tick
+        \\ctrl - f20 : echo f20
+        \\ctrl - sound_up : echo up
+    );
+
+    const default = mappings.mode_map.get("default").?;
+    var saw_backtick = false;
+    var saw_f20 = false;
+    var saw_sound_up = false;
+    var it = default.hotkey_map.iterator();
+    while (it.next()) |entry| {
+        const chord = entry.key_ptr.*.chords[0];
+        if (chord.key == c.kVK_ANSI_Grave) {
+            saw_backtick = true;
+            try std.testing.expect(!chord.flags.@"fn");
+            try std.testing.expect(!chord.flags.nx);
+        } else if (chord.key == c.kVK_F20) {
+            saw_f20 = true;
+            try std.testing.expect(chord.flags.@"fn");
+            try std.testing.expect(!chord.flags.nx);
+        } else if (chord.key == c.NX_KEYTYPE_SOUND_UP) {
+            saw_sound_up = true;
+            try std.testing.expect(chord.flags.nx);
+            try std.testing.expect(!chord.flags.@"fn");
+        }
+    }
+    try std.testing.expect(saw_backtick);
+    try std.testing.expect(saw_f20);
+    try std.testing.expect(saw_sound_up);
+}
+
 test "mouse button - parses as a literal with synthetic keycode" {
     const alloc = std.testing.allocator;
     var parser = try Parser.init(alloc, std.testing.io);

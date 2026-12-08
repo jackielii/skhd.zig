@@ -1349,9 +1349,11 @@ test "Unbound action - mixed with process lists" {
     while (it.next()) |entry| {
         const hotkey = entry.key_ptr.*;
         if (hotkey.chords[0].key == 0x31) { // space key
-            if (hotkey.find_command_for_process("*")) |cmd| {
-                try testing.expect(cmd == .unbound);
-            }
+            // Assert instead of skipping: a wildcard miss here means the
+            // unbound `~` route silently regressed, and an if-with-no-else
+            // would report success for it.
+            const cmd = hotkey.find_command_for_process("*").?;
+            try testing.expect(cmd == .unbound);
         } else if (hotkey.chords[0].key == 0x30) { // tab key
             // Check terminal is unbound
             if (hotkey.find_command_for_process("terminal")) |cmd| {

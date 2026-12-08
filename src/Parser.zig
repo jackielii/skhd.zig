@@ -252,6 +252,7 @@ fn failOnTokenizerError(self: *Parser) !void {
     const msg = switch (err) {
         error.EmptyCommand => "Expected command text or command reference after ':'",
         error.MissingModeName => "Expected mode name after ';'",
+        error.UnterminatedString => "Unterminated string literal",
     };
     const token = Token{
         .type = .Token_Unknown,

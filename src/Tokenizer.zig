@@ -103,6 +103,8 @@ pub const TokenizeError = error{
     EmptyCommand,
     /// `;` with no mode name on the same line.
     MissingModeName,
+    /// String literal with no closing quote before end of input.
+    UnterminatedString,
 };
 
 pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
@@ -165,7 +167,7 @@ pub fn get_token(self: *Tokenizer) TokenizeError!?Token {
         },
         '"' => {
             token.type = .Token_String;
-            token.text = self.acceptString();
+            token.text = try self.acceptString();
         },
         '#' => {
             _ = self.acceptUntil('\n');
@@ -335,7 +337,7 @@ fn acceptCommand(self: *Tokenizer) []const u8 {
     return std.mem.trimEnd(u8, self.buffer[start..self.pos], "\n");
 }
 
-fn acceptString(self: *Tokenizer) []const u8 {
+fn acceptString(self: *Tokenizer) TokenizeError![]const u8 {
     const start = self.pos;
 
     while (self.peekRune()) |r| {
@@ -366,7 +368,7 @@ fn acceptString(self: *Tokenizer) []const u8 {
     }
 
     // If we reach here, string wasn't closed properly
-    return self.buffer[start..self.pos];
+    return error.UnterminatedString;
 }
 
 fn skipWhitespace(self: *Tokenizer) void {
@@ -774,4 +776,9 @@ test "semicolon with no mode name on the same line is an error" {
     _ = try tokenizer.get_token(); // -
     _ = try tokenizer.get_token(); // a
     try std.testing.expectError(error.MissingModeName, tokenizer.get_token());
+}
+
+test "unterminated string is an error" {
+    var tokenizer = try init("\"unclosed");
+    try std.testing.expectError(error.UnterminatedString, tokenizer.get_token());
 }

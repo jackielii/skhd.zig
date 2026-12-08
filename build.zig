@@ -568,7 +568,10 @@ pub fn build(b: *std.Build) void {
         "src/grabber/PowerSourceNotify.zig",
         "src/grabber/DeviceNotify.zig",
         "src/KeyboardWatch.zig",
-        // "src/Hotload.zig", // Skip hot load test for local test only
+        // Hotload.zig is deliberately not listed: its FSEvents test already
+        // runs in the main.zig and tests.zig binaries (both reach it through
+        // skhd.zig), so listing it here only adds a third concurrent run of
+        // the same test. Excluding it disables no test.
     };
 
     for (test_files) |test_file| {

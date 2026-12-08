@@ -45,7 +45,15 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        // For example...
+        // Used by build steps and by @embedFile in tests: scripts/ (app
+        // bundling + codesign), assets/ (Info.plist), tools/
+        // (check_c_constants.c drift check), testdata/, and VERSION (baked
+        // into the bundle plist).
+        "scripts",
+        "assets",
+        "tools",
+        "testdata",
+        "VERSION",
         //"LICENSE",
         //"README.md",
     },

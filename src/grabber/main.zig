@@ -1918,15 +1918,30 @@ fn translateFRow(cx: *SeizeCtx, raw_usage16: u16, pressed: bool) void {
     }
 }
 
+/// The kernel emits keys[] array slots with usage 0xFFFFFFFF and status
+/// codes 0x00..0x03 that carry no key. They reach this callback but must
+/// not count as proof the seize is delivering.
+fn isPhantomKeyEvent(page: u32, usage: u32) bool {
+    return page == 0x07 and (usage == 0xFFFFFFFF or usage < 0x04);
+}
+
+test "phantom key events do not count as seize liveness" {
+    try std.testing.expect(isPhantomKeyEvent(0x07, 0xFFFFFFFF));
+    try std.testing.expect(isPhantomKeyEvent(0x07, 0x00));
+    try std.testing.expect(!isPhantomKeyEvent(0x07, 0x39));
+    try std.testing.expect(!isPhantomKeyEvent(0x0C, 0xE9));
+}
+
 fn seizeInputCallback(ctx: ?*anyopaque, ev: HidSeize.Event) void {
     const cx: *SeizeCtx = @ptrCast(@alignCast(ctx orelse return));
 
-    // First event since this (re)seize: the seize is confirmed delivering.
-    // One info line per seize (not per keystroke), so a dead seize is
-    // obvious in the log — a `seized device entry_id=…` with no following
-    // `seize live` line means events never flowed. Also clears the
-    // post-wake verifier's retry loop.
-    if (!cx.input_seen) {
+    // First real key event since this (re)seize: the seize is confirmed
+    // delivering. One info line per seize (not per keystroke), so a dead
+    // seize is obvious in the log — a `seized device entry_id=…` with no
+    // following `seize live` line means events never flowed. Also clears
+    // the post-wake verifier's retry loop. Phantom array-slot events are
+    // skipped so an idle keyboard cannot look live.
+    if (!cx.input_seen and !isPhantomKeyEvent(ev.usage_page, ev.usage)) {
         cx.input_seen = true;
         log.info("seize live: first input received (page=0x{X:0>2} usage=0x{X:0>4})", .{ ev.usage_page, ev.usage });
     }

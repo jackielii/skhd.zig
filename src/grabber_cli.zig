@@ -909,6 +909,10 @@ fn bootstrapService(
     plist_path: []const u8,
 ) !void {
     runLaunchctl(allocator, io, &.{ "bootout", target }) catch {};
+    // A disabled override in launchd's database makes bootstrap fail with
+    // EIO (5) even for a valid plist. enable is idempotent and must run
+    // before bootstrap; doing it after only helps subsequent boots.
+    runLaunchctl(allocator, io, &.{ "enable", target }) catch {};
     std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
     runLaunchctl(allocator, io, &.{ "bootstrap", "system", plist_path }) catch {
         log.warn("bootstrap failed; retrying after 800ms (likely racing bootout teardown)", .{});

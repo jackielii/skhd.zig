@@ -575,21 +575,18 @@ pub fn uninstallGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
         };
     }
 
-    // 2. VHIDD daemon LaunchDaemon — only ours if a file exists at this
-    //    path. Karabiner-Elements registers via SMAppService and never
-    //    writes to /Library/LaunchDaemons/, so the file's presence is a
-    //    reliable signal that --install-dext put it there. Bootout first
-    //    so a Karabiner install that follows can SMAppService-register
-    //    against the same label without colliding.
+    // 2. The VHIDD daemon's launchd entry is deliberately left alone. A file
+    //    at this path is not proof that --install-dext wrote it: the label is
+    //    shared with Karabiner-Elements tooling and older installers, so
+    //    booting it out or deleting it can take away a daemon someone else
+    //    depends on. installVhiddDaemon only writes the plist when launchd
+    //    has no registration for the label at all.
     if (fileExists(io, vhidd_plist_path)) {
-        const vhidd_target = "system/" ++ vhidd_launchd_label;
-        std.debug.print("Stopping VHIDD daemon...\n", .{});
-        runLaunchctl(allocator, io, &.{ "bootout", vhidd_target }) catch {};
-        std.debug.print("Removing {s}\n", .{vhidd_plist_path});
-        std.Io.Dir.deleteFileAbsolute(io, vhidd_plist_path) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return error.UnlinkFailed,
-        };
+        std.debug.print(
+            "Leaving {s} in place (not ours to remove).\n" ++
+                "Stop it with: sudo launchctl bootout system/{s}\n",
+            .{ vhidd_plist_path, vhidd_launchd_label },
+        );
     }
 
     // 3. Best-effort socket dir cleanup. Harmless if empty/missing.
@@ -600,9 +597,9 @@ pub fn uninstallGrabber(allocator: std.mem.Allocator, io: std.Io) !void {
         \\
         \\Done. Removed:
         \\  - skhd-grabber LaunchDaemon
-        \\  - VHIDD daemon LaunchDaemon (if installed by --install-dext)
         \\
         \\Left in place:
+        \\  - VHIDD daemon's launchd entry (shared label; not provably ours)
         \\  - Karabiner-DriverKit-VirtualHIDDevice .pkg payload at
         \\    /Library/Application Support/org.pqrs/. Run pqrs's uninstall
         \\    scripts under .../scripts/uninstall/ to fully remove.

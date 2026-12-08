@@ -479,15 +479,21 @@ fn printPostUninstallHints(io: std.Io) void {
 
     std.debug.print("\nStill installed (run these to fully clean up):\n", .{});
 
-    if (has_grabber or has_vhidd) {
+    if (has_grabber) {
         std.debug.print(
             \\  sudo skhd --uninstall-grabber
-            \\    Removes:
-        , .{});
-        if (has_grabber) std.debug.print("\n      - skhd-grabber LaunchDaemon ({s})", .{grabber_plist});
-        if (has_vhidd) std.debug.print("\n      - VHIDD daemon LaunchDaemon ({s})", .{vhidd_plist});
-        std.debug.print("\n", .{});
+            \\    Removes: skhd-grabber LaunchDaemon ({s})
+        , .{grabber_plist});
     }
+    if (has_vhidd) {
+        std.debug.print(
+            \\
+            \\  VHIDD daemon LaunchDaemon ({s})
+            \\    Left in place — the launchd label is shared with other
+            \\    consumers, so --uninstall-grabber can't prove it's ours.
+        , .{vhidd_plist});
+    }
+    std.debug.print("\n", .{});
 
     if (has_pqrs) {
         std.debug.print(

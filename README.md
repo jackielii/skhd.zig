@@ -760,8 +760,9 @@ Extensions**.
 
 ```bash
 skhd --uninstall-service       # removes the LaunchAgent
-sudo skhd --uninstall-grabber  # removes skhd-grabber + the VHIDD
-                               # daemon launchd plist we wrote
+sudo skhd --uninstall-grabber  # removes skhd-grabber (the VHIDD
+                               # daemon's plist is left in place — its
+                               # launchd label is shared, not provably ours)
 ```
 
 `--uninstall-service` prints any follow-up commands (the grabber

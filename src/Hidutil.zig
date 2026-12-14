@@ -20,6 +20,7 @@
 const std = @import("std");
 const Mappings = @import("Mappings.zig");
 const HidKeyMap = @import("HidKeyMap.zig");
+const grabber_protocol = @import("grabber_protocol");
 const log = std.log.scoped(.hidutil);
 
 const Hidutil = @This();
@@ -227,17 +228,21 @@ fn applyForDevice(allocator: std.mem.Allocator, io: std.Io, vendor: u32, product
     }
     try w.writeAll("]}");
 
-    var matching_buf: [128]u8 = undefined;
+    var matching_buf: [matching_buf_len]u8 = undefined;
     const matching = try buildMatching(&matching_buf, vendor, product);
 
     try runHidutilSet(allocator, io, matching, json_buf.written());
 }
 
 fn clearForDevice(allocator: std.mem.Allocator, io: std.Io, vendor: u32, product: u32) !void {
-    var matching_buf: [128]u8 = undefined;
+    var matching_buf: [matching_buf_len]u8 = undefined;
     const matching = try buildMatching(&matching_buf, vendor, product);
     try runHidutilSet(allocator, io, matching, "{\"UserKeyMapping\":[]}");
 }
+
+/// Room for the longest `buildMatching` output: one dictionary per
+/// real transport for an alias sharing the virtual keyboard's IDs.
+const matching_buf_len = 512;
 
 /// FIFO-transport built-in keyboards have no VendorID/ProductID in IOKit;
 /// hidutil treats `{"VendorID":0,"ProductID":0}` as a wildcard and applies
@@ -252,6 +257,19 @@ fn buildMatching(buf: []u8, vendor: u32, product: u32) ![]u8 {
     // that happens to match the non-zero side. Warn loudly.
     if ((vendor == 0) != (product == 0)) {
         log.warn("device alias with partial-zero VID/PID (vendor=0x{x}, product=0x{x}) will match unintended keyboards — use both zero for FIFO built-in, or both non-zero for an external device", .{ vendor, product });
+    }
+    // The grabber's virtual keyboard carries a real Apple Aluminum USB
+    // Keyboard's VID/PID. Require a real transport (the virtual one has
+    // none) so a remap aimed at that keyboard isn't also applied to the
+    // grabber's output — which would remap seized keys twice. hidutil
+    // OR-matches an array of dictionaries, one per transport.
+    if (grabber_protocol.isVirtualKeyboardId(vendor, product)) {
+        var w = std.Io.Writer.fixed(buf);
+        for (grabber_protocol.virtual_keyboard_real_transports, 0..) |transport, i| {
+            try w.print("{s}{{\"VendorID\":{d},\"ProductID\":{d},\"Transport\":\"{s}\"}}", .{ if (i == 0) "[" else ",", vendor, product, transport });
+        }
+        try w.writeAll("]");
+        return w.buffered();
     }
     return std.fmt.bufPrint(buf, "{{\"VendorID\":{d},\"ProductID\":{d}}}", .{ vendor, product });
 }
@@ -282,6 +300,18 @@ test "buildMatching: non-zero VID/PID uses VendorID/ProductID predicate" {
     try std.testing.expectEqualStrings("{\"VendorID\":1452,\"ProductID\":834}", out);
 }
 
+test "buildMatching: virtual keyboard's IDs require a real transport" {
+    var buf: [matching_buf_len]u8 = undefined;
+    const out = try buildMatching(&buf, 0x05AC, 0x0250);
+    try std.testing.expectEqualStrings(
+        "[{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"USB\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"Bluetooth\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"BluetoothLowEnergy\"}," ++
+            "{\"VendorID\":1452,\"ProductID\":592,\"Transport\":\"Bluetooth Low Energy\"}]",
+        out,
+    );
+}
+
 test "buildMatching: zero VID/PID uses Built-In predicate" {
     var buf: [128]u8 = undefined;
     const out = try buildMatching(&buf, 0, 0);
@@ -301,7 +331,7 @@ test "targets: explicit VID/PID matches only that keyboard" {
     try std.testing.expect(targets(receiver, .{ .vendor = 0x046D, .product = 0xC548, .built_in = false }));
     try std.testing.expect(!targets(receiver, .{ .vendor = 0x046D, .product = 0xC52B, .built_in = false }));
     // Karabiner's VirtualHIDKeyboard re-enumerates on every vhidd reconnect.
-    try std.testing.expect(!targets(receiver, .{ .vendor = 0x16C0, .product = 0x27DB, .built_in = false }));
+    try std.testing.expect(!targets(receiver, .{ .vendor = 0x05AC, .product = 0x024F, .built_in = false }));
 }
 
 test "targets: zero VID/PID means the built-in keyboard, as in buildMatching" {

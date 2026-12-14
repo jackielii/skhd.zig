@@ -359,8 +359,8 @@ fn forwardTapholdsToGrabber(self: *Skhd) !void {
     const fkeys_as_standard = readFkeysAsStandardPref();
 
     log.info(
-        "forwarding {d} tap-hold rule(s) and {d} remap(s) to skhd-grabber at {s} (layer_listen={} fkeys_as_standard={})",
-        .{ rules.items.len, remaps.items.len, grabber_protocol.default_socket_path, has_layer_rule, fkeys_as_standard },
+        "forwarding {d} tap-hold rule(s) and {d} remap(s) to skhd-grabber at {s} (layer_listen={} fkeys_as_standard={} keyboard_type={s})",
+        .{ rules.items.len, remaps.items.len, grabber_protocol.default_socket_path, has_layer_rule, fkeys_as_standard, @tagName(self.mappings.keyboard_type) },
     );
 
     const client = try self.allocator.create(agent_grabber_client.Client);
@@ -376,7 +376,7 @@ fn forwardTapholdsToGrabber(self: *Skhd) !void {
     errdefer client.close();
 
     try client.hello();
-    try client.applyRules(rules.items, remaps.items, fkeys_as_standard);
+    try client.applyRules(rules.items, remaps.items, fkeys_as_standard, self.mappings.keyboard_type);
 
     // Always keep the connection open + watch it for EOS, regardless
     // of whether this config has layer rules. The grabber's per-

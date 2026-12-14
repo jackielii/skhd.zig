@@ -334,6 +334,7 @@ directive = '.shell' <string> |
             '.blacklist' '[' <string_list> ']' |
             '.load' <string> |
             '.sequence_timeout' <duration> |
+            '.keyboard_type' ('ansi' | 'iso' | 'jis') |
             '.path' <string> | '.path' '[' <string_list> ']' |
             '.define' <identifier> '[' <string_list> ']' |
             '.define' <identifier> ':' <command_template> |
@@ -595,6 +596,35 @@ Layer-hold modes use the same `:: <name> @` declaration syntax as
 [regular modes](#mode-declaration) — capture (`@`) decides whether
 unbound keys in the layer leak through to the focused app or are
 absorbed.
+
+### Virtual Keyboard Type (`.keyboard_type`)
+
+Keys from a keyboard that has `.remap` rules reach macOS through
+skhd-grabber's virtual keyboard, which identifies itself as an Apple
+keyboard so that macOS keeps handling the fn key (fn+arrows as Page
+Up/Down/Home/End, fn+delete as forward delete, globe shortcuts). macOS
+reads the physical layout from that identity, so tell skhd which one
+your keyboard has:
+
+```bash
+.keyboard_type iso      # ansi (default), iso, or jis
+```
+
+- `ansi` — US-style layout: wide Return, no key between left Shift and Z.
+- `iso` — European-style layout: tall Return, extra key next to left
+  Shift. With the wrong type, that key and the one left of `1` swap.
+- `jis` — Japanese layout. With the wrong type, 英数, かな, `¥` and `_`
+  do nothing.
+
+Global, last one wins. Without any `.remap` rule it has no effect. One
+virtual keyboard serves every remapped keyboard, so keyboards of
+different layouts can't both be right at once.
+
+A `.device` alias for a keyboard that itself reports vendor `0x05AC`
+with product `0x024F`, `0x0250` or `0x0251` (the Apple Aluminum USB
+Keyboard, and third-party boards that borrow its IDs) keeps working:
+skhd matches it by USB/Bluetooth transport as well, so the virtual
+keyboard is never mistaken for it.
 
 ## Syntax Examples
 

@@ -2,6 +2,7 @@ const std = @import("std");
 const Mode = @import("Mode.zig");
 const Hotkey = @import("Hotkey.zig");
 const utils = @import("utils.zig");
+const grabber_protocol = @import("grabber_protocol");
 const log = std.log.scoped(.mappings);
 
 allocator: std.mem.Allocator,
@@ -23,6 +24,10 @@ max_chords: usize = 1,
 /// `.sequence_timeout`. Rides the mappings swap, so hot reload picks up a
 /// new value for free.
 sequence_timeout_ms: u32 = 300,
+/// Physical layout the grabber's virtual keyboard reports, from
+/// `.keyboard_type`. Only consulted when rules are forwarded to
+/// skhd-grabber.
+keyboard_type: grabber_protocol.KeyboardType = .ansi,
 // Device aliases declared via `.device <name> <vendor> <product>`. Empty
 // when the user hasn't opted into per-device matching, in which case the
 // IOHIDManager monitor is never started.

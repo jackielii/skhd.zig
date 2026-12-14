@@ -79,17 +79,21 @@ pub const Client = struct {
     /// this uid. `fkeys_as_standard` mirrors NSGlobalDomain
     /// `com.apple.keyboard.fnState` so the grabber can flip its F-row
     /// translation policy without doing a privileged prefs read.
+    /// `keyboard_type` is the layout the grabber's virtual keyboard
+    /// should report (`.keyboard_type`).
     pub fn applyRules(
         self: *Client,
         rules: []const protocol.Rule,
         remaps: []const protocol.Remap,
         fkeys_as_standard: bool,
+        keyboard_type: protocol.KeyboardType,
     ) !void {
         try self.send(.{
             .@"type" = "apply_rules",
             .rules = rules,
             .remaps = remaps,
             .fkeys_as_standard = fkeys_as_standard,
+            .keyboard_type = keyboard_type,
         });
         try expectOk(self);
     }

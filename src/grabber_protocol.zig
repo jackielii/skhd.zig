@@ -17,6 +17,66 @@ pub const protocol_version: u32 = 2;
 /// runaway frames on a misbehaving peer.
 pub const max_frame_bytes: usize = 1 * 1024 * 1024;
 
+/// Vendor ID the grabber's virtual keyboard registers with (Apple).
+/// macOS only applies its fn-key translation (fn+arrows → page
+/// up/down/home/end, fn+delete → forward delete, globe shortcuts) to
+/// keyboards it recognises as Apple's, so the virtual keyboard poses as
+/// an Apple Aluminum USB Keyboard (A1243) — the same identity
+/// Karabiner-Elements has used since 15.1.0.
+pub const virtual_keyboard_vendor: u32 = 0x05AC;
+
+/// Physical layout of the grabber's virtual keyboard, from
+/// `.keyboard_type` in skhdrc. macOS derives the layout from the
+/// product ID, so each type maps to the matching A1243 variant. The
+/// wrong type swaps the two keys ISO adds/moves (§/± and `/~) and
+/// leaves the JIS-only keys (英数, かな, ¥, _) dead.
+///
+/// Serialized by name ("ansi" / "iso" / "jis") in `apply_rules`.
+pub const KeyboardType = enum {
+    ansi,
+    iso,
+    jis,
+
+    pub fn productId(self: KeyboardType) u32 {
+        return switch (self) {
+            .ansi => 0x024F,
+            .iso => 0x0250,
+            .jis => 0x0251,
+        };
+    }
+
+    pub fn fromString(s: []const u8) ?KeyboardType {
+        return std.meta.stringToEnum(KeyboardType, s);
+    }
+};
+
+/// Transports a physical keyboard carrying the virtual keyboard's IDs
+/// can report: the A1243 itself is USB, and third-party boards that
+/// borrow its IDs for Mac compatibility (Keychron and others) also
+/// connect over Bluetooth, which macOS reports under any of three
+/// spellings. The virtual keyboard exposes no Transport property at
+/// all, so requiring one of these is what tells the real device apart
+/// from the virtual keyboard wearing its IDs.
+pub const virtual_keyboard_real_transports = [_][:0]const u8{
+    "USB",
+    "Bluetooth",
+    "BluetoothLowEnergy",
+    "Bluetooth Low Energy",
+};
+
+/// True when (vendor, product) is an identity the virtual keyboard can
+/// take. A matcher built from these IDs alone would also match the
+/// virtual keyboard — seizing it feeds the grabber its own output — so
+/// every such matcher must additionally require a real transport
+/// (`virtual_keyboard_real_transports`).
+pub fn isVirtualKeyboardId(vendor: u32, product: u32) bool {
+    if (vendor != virtual_keyboard_vendor) return false;
+    for (std.enums.values(KeyboardType)) |t| {
+        if (product == t.productId()) return true;
+    }
+    return false;
+}
+
 /// One device matcher. Both fields must match to apply the rule. If
 /// omitted (null), the rule applies to all keyboards.
 pub const Device = struct {
@@ -100,6 +160,27 @@ pub fn writeMessage(writer: *std.Io.Writer, allocator: std.mem.Allocator, value:
     defer aw.deinit();
     try std.json.Stringify.value(value, .{}, &aw.writer);
     try writeFrame(writer, aw.written());
+}
+
+test "KeyboardType: product IDs and names" {
+    try std.testing.expectEqual(@as(u32, 0x024F), KeyboardType.ansi.productId());
+    try std.testing.expectEqual(@as(u32, 0x0250), KeyboardType.iso.productId());
+    try std.testing.expectEqual(@as(u32, 0x0251), KeyboardType.jis.productId());
+    try std.testing.expectEqual(@as(?KeyboardType, .iso), KeyboardType.fromString("iso"));
+    try std.testing.expectEqual(@as(?KeyboardType, null), KeyboardType.fromString("ISO"));
+    try std.testing.expectEqual(@as(?KeyboardType, null), KeyboardType.fromString("qwerty"));
+}
+
+test "isVirtualKeyboardId: only the three A1243 variants" {
+    try std.testing.expect(isVirtualKeyboardId(0x05AC, 0x024F));
+    try std.testing.expect(isVirtualKeyboardId(0x05AC, 0x0250));
+    try std.testing.expect(isVirtualKeyboardId(0x05AC, 0x0251));
+    // Other Apple keyboards (built-in, Magic Keyboard) are unaffected.
+    try std.testing.expect(!isVirtualKeyboardId(0x05AC, 0x0342));
+    try std.testing.expect(!isVirtualKeyboardId(0x05AC, 0x0321));
+    // Same product number under another vendor is someone else's device.
+    try std.testing.expect(!isVirtualKeyboardId(0x046D, 0x024F));
+    try std.testing.expect(!isVirtualKeyboardId(0, 0));
 }
 
 test "frame round-trip" {

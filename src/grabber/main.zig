@@ -246,6 +246,9 @@ const Subscription = struct {
     /// the agent. Drives whether bare F-row should translate to media
     /// (false, OS default) or stay literal (true).
     fkeys_as_standard: bool,
+    /// Layout the virtual keyboard reports while this subscription is
+    /// the active one (`.keyboard_type`).
+    keyboard_type: protocol.KeyboardType,
     cf_fd: c.CFFileDescriptorRef,
     cf_source: c.CFRunLoopSourceRef,
 };
@@ -271,6 +274,9 @@ const Daemon = struct {
     /// Lazy: connected on the first apply_rules so a daemon with no
     /// rules pending doesn't spend 3s probing vhidd at startup.
     vhidd: ?*Vhidd.Client = null,
+    /// Layout the live virtual keyboard was initialized with. Only
+    /// meaningful while `vhidd` is non-null.
+    vhidd_keyboard_type: protocol.KeyboardType = .ansi,
     /// Lazy: created on first apply_rules, recreated each rebuild.
     seize: ?*HidSeize = null,
     /// Slot array owned by the Daemon, sized to the current rule list.
@@ -604,6 +610,7 @@ const Daemon = struct {
             .rules = applied.rules,
             .remaps = applied.remaps,
             .fkeys_as_standard = applied.fkeys_as_standard,
+            .keyboard_type = applied.keyboard_type,
             .cf_fd = undefined,
             .cf_source = undefined,
         };
@@ -764,18 +771,34 @@ const Daemon = struct {
         // HidSeize.init below runs again.
         self.teardownSeize();
 
-        // Lazy vhidd init on first apply (or after a recovery nulled it).
+        // The layout is fixed when the virtual keyboard is created (macOS
+        // reads it off the product ID), so a different `.keyboard_type`
+        // needs a new device. Dropping the client makes vhidd destroy the
+        // old one; the lazy init below then creates its replacement.
+        if (self.vhidd) |v| {
+            if (self.vhidd_keyboard_type != sub.keyboard_type) {
+                log.info("keyboard_type {s} → {s} — recreating virtual keyboard", .{ @tagName(self.vhidd_keyboard_type), @tagName(sub.keyboard_type) });
+                self.stopVhiddWatch(); // before closing the fd it watches
+                v.close();
+                self.allocator.destroy(v);
+                self.vhidd = null;
+            }
+        }
+
+        // Lazy vhidd init on first apply (or after a recovery or a
+        // keyboard_type change nulled it).
         if (self.vhidd == null) {
             log.info("connecting to vhidd_server", .{});
             const v = try self.allocator.create(Vhidd.Client);
             errdefer self.allocator.destroy(v);
             v.* = try Vhidd.Client.connect(self.allocator, self.io);
             errdefer v.close();
-            log.info("initializing virtual keyboard", .{});
-            try v.initializeKeyboard(.{});
+            log.info("initializing virtual keyboard ({s})", .{@tagName(sub.keyboard_type)});
+            try v.initializeKeyboard(.forType(sub.keyboard_type));
             try v.waitForBoolTrue(.virtual_hid_keyboard_ready, 5000);
             log.info("virtual keyboard ready", .{});
             self.vhidd = v;
+            self.vhidd_keyboard_type = sub.keyboard_type;
             self.seize_ctx.vhidd = v;
             // Handshake done — hand the socket to the heartbeat
             // watchdog (no synchronous recv beyond this point).
@@ -1845,6 +1868,21 @@ fn makeTapHoldTimer(after_ms: u32, slot: *EngineSlot) c.CFRunLoopTimerRef {
     );
 }
 
+/// Consumer-page usages macOS ignores when they arrive from the virtual
+/// keyboard, rewritten to an equivalent it honours. Mirrors the
+/// "change keys which macOS will ignore" rules in Karabiner-Elements.
+///
+/// The Touch ID / power key reports Consumer Menu (0x40). macOS acts on
+/// it only from the real device, so it is sent as AL Terminal
+/// Lock/Screensaver (0x19E) — the lock key of a Magic Keyboard without
+/// Touch ID — which locks the screen as a press of the real key does.
+fn translateConsumerUsage(usage: u16) u16 {
+    return switch (usage) {
+        0x40 => 0x19E,
+        else => usage,
+    };
+}
+
 /// Where to route a translated F-row press. Indexes into the
 /// non-keyboard-page states owned by SeizeCtx.
 const FRowTarget = union(enum) {
@@ -1933,7 +1971,8 @@ fn seizeInputCallback(ctx: ?*anyopaque, ev: HidSeize.Event) void {
         const usage16 = std.math.cast(u16, ev.usage) orelse return;
         switch (ev.usage_page) {
             0x0C => {
-                if (!cx.consumer_state.apply(usage16, ev.pressed)) return;
+                const consumer_usage = translateConsumerUsage(usage16);
+                if (!cx.consumer_state.apply(consumer_usage, ev.pressed)) return;
                 cx.vhidd.postConsumerReport(cx.consumer_state.compacted()) catch |err| {
                     log.warn("vhidd consumer post failed: {s}", .{@errorName(err)});
                 };
@@ -2596,4 +2635,12 @@ test "dispatcher: replayed prefix still participates in a pending permissive hol
     _ = h.key(&slots, 0, 0x04, false);
     _ = h.key(&slots, 0, 0x39, false);
     for (capture.events[0..capture.len]) |event| try t.expect(event.usage != 0x29);
+}
+
+test "translateConsumerUsage: Touch ID key becomes the lock key, the rest pass through" {
+    try std.testing.expectEqual(@as(u16, 0x19E), translateConsumerUsage(0x40));
+    // Volume up, play/pause, and the lock usage itself are untouched.
+    try std.testing.expectEqual(@as(u16, 0xE9), translateConsumerUsage(0xE9));
+    try std.testing.expectEqual(@as(u16, 0xCD), translateConsumerUsage(0xCD));
+    try std.testing.expectEqual(@as(u16, 0x19E), translateConsumerUsage(0x19E));
 }

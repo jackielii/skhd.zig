@@ -9,6 +9,7 @@ const Mappings = @import("Mappings.zig");
 const Keycodes = @import("Keycodes.zig");
 const HidKeyMap = @import("HidKeyMap.zig");
 const utils = @import("utils.zig");
+const grabber_protocol = @import("grabber_protocol");
 const ModifierFlag = @import("Keycodes.zig").ModifierFlag;
 const ParseError = @import("ParseError.zig").ParseError;
 
@@ -1255,6 +1256,18 @@ fn parse_option(self: *Parser, mappings: *Mappings) !void {
         }
         // Last wins, like `.shell`.
         mappings.sequence_timeout_ms = ms;
+    } else if (std.mem.eql(u8, option, "keyboard_type")) {
+        const expected = "Expected keyboard type after 'keyboard_type': ansi, iso, or jis";
+        if (!self.match(.Token_Identifier)) {
+            const token = self.peek() orelse self.previous();
+            self.error_info = try ParseError.fromToken(self.allocator, token, expected, self.current_file_path);
+            return error.ParseErrorOccurred;
+        }
+        // Last wins, like `.shell`.
+        mappings.keyboard_type = grabber_protocol.KeyboardType.fromString(self.previous().text) orelse {
+            self.error_info = try ParseError.fromToken(self.allocator, self.previous(), expected, self.current_file_path);
+            return error.ParseErrorOccurred;
+        };
     } else if (std.mem.eql(u8, option, "device")) {
         try self.parse_device_decl(mappings);
     } else if (std.mem.eql(u8, option, "remap")) {
@@ -1280,7 +1293,7 @@ fn parse_option(self: *Parser, mappings: *Mappings) !void {
             return error.ParseErrorOccurred;
         }
     } else {
-        const msg = try std.fmt.allocPrint(self.allocator, "Unknown option '{s}'. Valid options are: alias, define, load, blacklist, shell, device, remap, path", .{option});
+        const msg = try std.fmt.allocPrint(self.allocator, "Unknown option '{s}'. Valid options are: alias, define, load, blacklist, shell, sequence_timeout, keyboard_type, device, remap, path", .{option});
         defer self.allocator.free(msg);
         self.error_info = try ParseError.fromToken(self.allocator, self.previous(), msg, self.current_file_path);
         return error.ParseErrorOccurred;
@@ -2423,6 +2436,51 @@ test "sequence_timeout rejects zero and garbage" {
         var mappings = try Mappings.init(alloc, std.testing.io);
         defer mappings.deinit();
         try std.testing.expectError(error.ParseErrorOccurred, parser.parse(&mappings, ".sequence_timeout"));
+    }
+}
+
+test "keyboard_type directive" {
+    const alloc = std.testing.allocator;
+
+    // Default when the directive is absent.
+    {
+        var parser = try Parser.init(alloc, std.testing.io);
+        defer parser.deinit();
+        var mappings = try Mappings.init(alloc, std.testing.io);
+        defer mappings.deinit();
+        try parser.parse(&mappings, "cmd - k : echo k");
+        try std.testing.expectEqual(grabber_protocol.KeyboardType.ansi, mappings.keyboard_type);
+    }
+
+    const cases = [_]struct { src: []const u8, want: grabber_protocol.KeyboardType }{
+        .{ .src = ".keyboard_type ansi", .want = .ansi },
+        .{ .src = ".keyboard_type iso", .want = .iso },
+        .{ .src = ".keyboard_type jis", .want = .jis },
+        // Last wins, like .shell.
+        .{ .src = ".keyboard_type iso\n.keyboard_type jis", .want = .jis },
+        // A following binding still parses.
+        .{ .src = ".keyboard_type iso\ncmd - k : echo k", .want = .iso },
+    };
+    for (cases) |case| {
+        var parser = try Parser.init(alloc, std.testing.io);
+        defer parser.deinit();
+        var mappings = try Mappings.init(alloc, std.testing.io);
+        defer mappings.deinit();
+        try parser.parse(&mappings, case.src);
+        try std.testing.expectEqual(case.want, mappings.keyboard_type);
+    }
+}
+
+test "keyboard_type rejects unknown and missing values" {
+    const alloc = std.testing.allocator;
+
+    for ([_][]const u8{ ".keyboard_type azerty", ".keyboard_type", ".keyboard_type \"iso\"" }) |src| {
+        var parser = try Parser.init(alloc, std.testing.io);
+        defer parser.deinit();
+        var mappings = try Mappings.init(alloc, std.testing.io);
+        defer mappings.deinit();
+        try std.testing.expectError(error.ParseErrorOccurred, parser.parse(&mappings, src));
+        try std.testing.expect(std.mem.containsAtLeast(u8, parser.error_info.?.message, 1, "ansi, iso, or jis"));
     }
 }
 
